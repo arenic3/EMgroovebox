@@ -1,0 +1,205 @@
+#include <Bela.h>
+#include <libraries/sndfile/sndfile.h>
+#include <libraries/Trill/Trill.h>
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <unistd.h>
+
+#include "StepSequencer.h"
+
+namespace {
+
+const unsigned int kStepPot = 1;
+const unsigned int kVelocityPot = 2;
+const unsigned int kEncoderA = 1;
+const unsigned int kEncoderB = 2;
+const unsigned int kEncoderButton = 3;
+const int kEncoderDirection = 1;
+// Expected analogRead() values at each potentiometer's endpoints.
+const float kStepPotMin = 0.0f, kStepPotMax = 3.3f / 4.096f;
+const float kVelocityPotMin = 0.0f, kVelocityPotMax = 3.3f / 4.096f;
+const int kMinBpm = 60;
+const int kMaxBpm = 180;
+const int kInitialBpm = 120;
+const int kFloatScale = 1000000;
+
+// Replace these names with WAV files added to the Bela IDE project.
+groove::Sample gSamples[] = {
+	{"Sample 1", "sample1.wav"},
+	{"Sample 2", "sample2.wav"},
+	{"Sample 3", "sample3.wav"}
+};
+const unsigned int kSampleCount = sizeof(gSamples) / sizeof(gSamples[0]);
+
+Trill gTrill;
+groove::Encoder gEncoder;
+groove::Button gButton;
+groove::Clock gClock;
+unsigned int gSelected = 0;
+bool gPenDown = false;
+int gEncoderCount = 0;
+
+// Only integer atomics cross between the audio and auxiliary tasks.
+std::atomic<int> gBpm(kInitialBpm);
+std::atomic<int> gDebugEncoder(0), gDebugSample(0), gDebugPen(0);
+std::atomic<int> gDebugStepPot(0), gDebugVelocityPot(0);
+std::atomic<int> gDebugStep(0), gDebugVelocity(0);
+
+void controlsAndDebug(void*)
+{
+	float lastPosition = static_cast<float>(kInitialBpm - kMinBpm) / (kMaxBpm - kMinBpm);
+	unsigned int cycles = 0;
+	bool readError = false;
+	while(!Bela_stopRequested()) {
+		const int result = gTrill.readI2C();
+		if(result != 0 && !readError)
+			fprintf(stderr, "Trill read failed (%d); retaining last tempo\n", result);
+		else if(result == 0 && readError)
+			fprintf(stderr, "Trill read recovered\n");
+		readError = result != 0;
+		const bool active = !readError && gTrill.getNumTouches() > 0;
+		const float position = active ? gTrill.touchLocation(0) : -1.0f;
+		if(active && position >= 0.0f) {
+			lastPosition = groove::clamp01(position);
+			gBpm.store(groove::bpmFromPosition(lastPosition, kMinBpm, kMaxBpm),
+					std::memory_order_relaxed);
+		}
+		if(cycles++ % 25 == 0) {
+			const int sample = gDebugSample.load(std::memory_order_relaxed);
+			printf("encoder=%d sample=%d (%s) pen=%s | "
+			       "X=%.3f step=%d Y=%.3f velocity=%d | "
+			       "trill active=%d current=%.3f last=%.3f bpm=%d\n",
+			       gDebugEncoder.load(std::memory_order_relaxed), sample + 1,
+			       gSamples[sample].name,
+			       gDebugPen.load(std::memory_order_relaxed) ? "down" : "up",
+			       gDebugStepPot.load(std::memory_order_relaxed) / float(kFloatScale),
+			       gDebugStep.load(std::memory_order_relaxed) + 1,
+			       gDebugVelocityPot.load(std::memory_order_relaxed) / float(kFloatScale),
+			       gDebugVelocity.load(std::memory_order_relaxed),
+			       active, position, lastPosition, gBpm.load(std::memory_order_relaxed));
+		}
+		usleep(10000);
+	}
+}
+
+bool loadSample(groove::Sample& sample, float outputRate)
+{
+	SF_INFO info = {};
+	SNDFILE* file = sf_open(sample.filename, SFM_READ, &info);
+	if(!file) {
+		fprintf(stderr, "Cannot open sample '%s': %s\n", sample.filename, sf_strerror(nullptr));
+		return false;
+	}
+	if(info.frames <= 0 || info.channels <= 0 || info.samplerate <= 0 ||
+	   static_cast<unsigned long long>(info.frames) > sample.audio.max_size()) {
+		fprintf(stderr, "Invalid or empty sample '%s'\n", sample.filename);
+		sf_close(file);
+		return false;
+	}
+	sample.audio.resize(static_cast<size_t>(info.frames));
+	const size_t chunkFrames = 1024;
+	std::vector<float> buffer(chunkFrames * static_cast<size_t>(info.channels));
+	size_t offset = 0;
+	while(offset < sample.audio.size()) {
+		const size_t remaining = sample.audio.size() - offset;
+		const size_t count = remaining < chunkFrames ? remaining : chunkFrames;
+		const sf_count_t read = sf_readf_float(file, buffer.data(), count);
+		if(read != static_cast<sf_count_t>(count)) {
+			fprintf(stderr, "Could not load all frames from '%s': %s\n",
+				sample.filename, sf_strerror(file));
+			sf_close(file);
+			return false;
+		}
+		for(size_t i = 0; i < count; ++i)
+			sample.audio[offset + i] = buffer[i * info.channels];
+		offset += count;
+	}
+	if(sf_close(file) != 0) {
+		fprintf(stderr, "Could not close sample '%s'\n", sample.filename);
+		return false;
+	}
+	sample.rateRatio = info.samplerate / outputRate;
+	return true;
+}
+
+} // namespace
+
+bool setup(BelaContext* context, void*)
+{
+	if(context->audioSampleRate <= 0 || context->audioOutChannels == 0 ||
+	   context->analogInChannels <= kStepPot || context->analogInChannels <= kVelocityPot ||
+	   context->analogFrames == 0 || context->digitalChannels <= kEncoderA ||
+	   context->digitalChannels <= kEncoderB || context->digitalChannels <= kEncoderButton ||
+	   context->digitalFrames == 0 ||
+	   kStepPotMax <= kStepPotMin || kVelocityPotMax <= kVelocityPotMin) {
+		fprintf(stderr, "Invalid audio, analog, digital, or pot calibration configuration\n");
+		return false;
+	}
+	for(unsigned int i = 0; i < kSampleCount; ++i)
+		if(!loadSample(gSamples[i], context->audioSampleRate))
+			return false;
+	if(gTrill.setup(1, Trill::BAR) != 0) {
+		fprintf(stderr, "Unable to initialize Trill Bar on I2C bus 1\n");
+		return false;
+	}
+	pinMode(context, 0, kEncoderA, INPUT);
+	pinMode(context, 0, kEncoderB, INPUT);
+	pinMode(context, 0, kEncoderButton, INPUT);
+	if(!Bela_runAuxiliaryTask(controlsAndDebug)) {
+		fprintf(stderr, "Unable to start Trill and diagnostics task\n");
+		return false;
+	}
+	return true;
+}
+
+void render(BelaContext* context, void*)
+{
+	const unsigned int debounce = static_cast<unsigned int>(context->audioSampleRate * 0.01f);
+	float x = 0.0f, y = 0.0f;
+	unsigned int step = 0;
+	int velocity = 0;
+	for(unsigned int n = 0; n < context->audioFrames; ++n) {
+		const unsigned int digitalFrame = n * context->digitalFrames / context->audioFrames;
+		const unsigned int analogFrame = n * context->analogFrames / context->audioFrames;
+		const int turn = kEncoderDirection * gEncoder.update(
+			digitalRead(context, digitalFrame, kEncoderA),
+			digitalRead(context, digitalFrame, kEncoderB));
+		if(turn != 0) {
+			gEncoderCount += turn;
+			gSelected = (gSelected + kSampleCount + turn) % kSampleCount;
+		}
+		if(gButton.update(!digitalRead(context, digitalFrame, kEncoderButton), debounce))
+			gPenDown = !gPenDown;
+		x = analogRead(context, analogFrame, kStepPot);
+		y = analogRead(context, analogFrame, kVelocityPot);
+		step = groove::stepFromPot((x - kStepPotMin) / (kStepPotMax - kStepPotMin));
+		velocity = groove::velocityFromPot((y - kVelocityPotMin) / (kVelocityPotMax - kVelocityPotMin));
+		if(gPenDown)
+			gSamples[gSelected].velocity[step] = velocity;
+
+		const int playStep = gClock.tick(gBpm.load(std::memory_order_relaxed), context->audioSampleRate);
+		if(playStep >= 0) {
+			for(unsigned int i = 0; i < kSampleCount; ++i)
+				if(gSamples[i].velocity[playStep] > 0)
+					gSamples[i].trigger(gSamples[i].velocity[playStep]);
+		}
+		float mixed = 0.0f;
+		for(unsigned int i = 0; i < kSampleCount; ++i)
+			mixed += gSamples[i].process();
+		const float output = tanhf(mixed * 0.5f);
+		for(unsigned int channel = 0; channel < context->audioOutChannels; ++channel)
+			audioWrite(context, n, channel, output);
+	}
+	gDebugEncoder.store(gEncoderCount, std::memory_order_relaxed);
+	gDebugSample.store(gSelected, std::memory_order_relaxed);
+	gDebugPen.store(gPenDown, std::memory_order_relaxed);
+	gDebugStepPot.store(static_cast<int>(x * kFloatScale), std::memory_order_relaxed);
+	gDebugVelocityPot.store(static_cast<int>(y * kFloatScale), std::memory_order_relaxed);
+	gDebugStep.store(step, std::memory_order_relaxed);
+	gDebugVelocity.store(velocity, std::memory_order_relaxed);
+}
+
+void cleanup(BelaContext*, void*)
+{
+}

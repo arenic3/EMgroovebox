@@ -2,31 +2,70 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace display {
 
+const unsigned int kMaxSamples = 16;
+const unsigned int kNameLength = 8;
+const unsigned int kCanvasHeight = 55;
+const size_t kMessageSize = 160;
+
 struct State {
-	unsigned int x, y, pen, step, bpm;
+	unsigned int x, y, pen, step, bpm, sample, count;
+	char name[kNameLength + 1];
+	uint16_t masks[kMaxSamples];
 };
 
 inline uint32_t pack(const State& state)
 {
 	return state.x | (state.y << 6) | (state.pen << 12) |
-		(state.step << 13) | (state.bpm << 17);
+		(state.step << 13) | (state.bpm << 17) | (state.sample << 25);
 }
 
 inline State unpack(uint32_t value)
 {
-	State state = {value & 63u, (value >> 6) & 63u, (value >> 12) & 1u,
-		(value >> 13) & 15u, (value >> 17) & 255u};
+	State state = {};
+	state.x = value & 63u;
+	state.y = (value >> 6) & 63u;
+	state.pen = (value >> 12) & 1u;
+	state.step = (value >> 13) & 15u;
+	state.bpm = (value >> 17) & 255u;
+	state.sample = (value >> 25) & 15u;
 	return state;
+}
+
+inline void copyName(char* dest, const char* source)
+{
+	unsigned int n = 0;
+	while(source[n] && n < kNameLength) {
+		const char c = source[n];
+		dest[n++] = c >= 32 && c <= 126 && c != ',' ? c : '_';
+	}
+	if(n == 0)
+		dest[n++] = '_';
+	dest[n] = '\0';
 }
 
 // A leading newline lets a receiver resynchronize after a partial write.
 inline int format(char* buffer, size_t size, const State& state)
 {
-	return snprintf(buffer, size, "\nS,1,%u,%u,%u,%u,%u\n",
-		state.x, state.y, state.pen, state.step, state.bpm);
+	int length = snprintf(buffer, size, "\nS,2,%u,%u,%u,%u,%u,%u,%u,%s",
+		state.x, state.y, state.pen, state.step, state.bpm, state.sample,
+		state.count, state.name);
+	if(length < 0 || static_cast<size_t>(length) >= size || state.count > kMaxSamples)
+		return -1;
+	for(unsigned int i = 0; i < state.count; ++i) {
+		const int written = snprintf(buffer + length, size - length, ",%u", state.masks[i]);
+		if(written < 0 || static_cast<size_t>(written) >= size - length)
+			return -1;
+		length += written;
+	}
+	if(static_cast<size_t>(length) + 1 >= size)
+		return -1;
+	buffer[length++] = '\n';
+	buffer[length] = '\0';
+	return length;
 }
 
 inline bool readNumber(const char*& input, unsigned int maximum, unsigned int& value)
@@ -46,14 +85,35 @@ inline bool readNumber(const char*& input, unsigned int maximum, unsigned int& v
 inline bool parse(const char* line, State& state)
 {
 	State candidate = {};
-	if(line[0] != 'S' || line[1] != ',' || line[2] != '1' || line[3] != ',')
+	if(strncmp(line, "S,2,", 4) != 0)
 		return false;
 	const char* input = line + 4;
 	if(!readNumber(input, 63, candidate.x) || *input++ != ',' ||
-	   !readNumber(input, 61, candidate.y) || *input++ != ',' ||
+	   !readNumber(input, kCanvasHeight - 1, candidate.y) || *input++ != ',' ||
 	   !readNumber(input, 1, candidate.pen) || *input++ != ',' ||
 	   !readNumber(input, 15, candidate.step) || *input++ != ',' ||
-	   !readNumber(input, 255, candidate.bpm) || *input != '\0' || candidate.bpm == 0)
+	   !readNumber(input, 255, candidate.bpm) || *input++ != ',' ||
+	   !readNumber(input, kMaxSamples - 1, candidate.sample) || *input++ != ',' ||
+	   !readNumber(input, kMaxSamples, candidate.count) || *input++ != ',' ||
+	   candidate.count == 0 || candidate.sample >= candidate.count || candidate.bpm == 0)
+		return false;
+	unsigned int n = 0;
+	while(*input && *input != ',' && n < kNameLength) {
+		if(*input < 32 || *input > 126)
+			return false;
+		candidate.name[n++] = *input++;
+	}
+	if(n == 0 || *input++ != ',')
+		return false;
+	for(unsigned int i = 0; i < candidate.count; ++i) {
+		unsigned int mask;
+		if(!readNumber(input, 65535, mask))
+			return false;
+		candidate.masks[i] = static_cast<uint16_t>(mask);
+		if(i + 1 < candidate.count && *input++ != ',')
+			return false;
+	}
+	if(*input != '\0')
 		return false;
 	state = candidate;
 	return true;
@@ -62,7 +122,6 @@ inline bool parse(const char* line, State& state)
 class LineReader {
 public:
 	LineReader() : size_(0), overflow_(false) {}
-
 	bool push(char ch, State& state)
 	{
 		if(ch == '\n') {
@@ -82,7 +141,7 @@ public:
 	}
 
 private:
-	char buffer_[64];
+	char buffer_[kMessageSize];
 	size_t size_;
 	bool overflow_;
 };

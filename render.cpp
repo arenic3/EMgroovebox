@@ -33,6 +33,7 @@ groove::Sample gSamples[] = {
 	{"Sample 3", "sample3.wav"}
 };
 const unsigned int kSampleCount = sizeof(gSamples) / sizeof(gSamples[0]);
+static_assert(kSampleCount <= display::kMaxSamples, "Display supports at most 16 samples");
 
 Trill gTrill;
 groove::Encoder gEncoder;
@@ -53,7 +54,8 @@ std::atomic<int> gDebugStepPot(0), gDebugVelocityPot(0);
 std::atomic<int> gDebugStep(0), gDebugVelocity(0);
 std::atomic<int> gDebugEncoderPins(0);
 std::atomic<uint32_t> gDebugAChanges(0), gDebugBChanges(0), gDebugInvalidChanges(0);
-std::atomic<uint32_t> gDisplayState(display::pack({0, 0, 0, 0, kInitialBpm}));
+std::atomic<uint32_t> gDisplayState(kInitialBpm << 17);
+std::atomic<uint32_t> gDisplayMasks[kSampleCount] = {};
 
 void controlsAndDebug(void*)
 {
@@ -75,7 +77,12 @@ void controlsAndDebug(void*)
 			gBpm.store(groove::bpmFromPosition(lastPosition, kMinBpm, kMaxBpm),
 					std::memory_order_relaxed);
 		}
-		uart.send(display::unpack(gDisplayState.load(std::memory_order_relaxed)));
+		display::State state = display::unpack(gDisplayState.load(std::memory_order_acquire));
+		state.count = kSampleCount;
+		display::copyName(state.name, gSamples[state.sample].name);
+		for(unsigned int i = 0; i < kSampleCount; ++i)
+			state.masks[i] = static_cast<uint16_t>(gDisplayMasks[i].load(std::memory_order_relaxed));
+		uart.send(state);
 		if(cycles++ % 25 == 0) {
 			const int sample = gDebugSample.load(std::memory_order_relaxed);
 			const int pins = gDebugEncoderPins.load(std::memory_order_relaxed);
@@ -204,14 +211,19 @@ void render(BelaContext* context, void*)
 		normalizedY = groove::clamp01((y - kVelocityPotMin) / (kVelocityPotMax - kVelocityPotMin));
 		step = groove::stepFromPot(normalizedX);
 		velocity = groove::velocityFromPot(normalizedY);
-		gSamples[gSelected].velocity[step] = gPenDown ? velocity : 0;
+		if(gPenDown && velocity > 0)
+			gSamples[gSelected].velocity[step] = velocity;
+		else
+			gSamples[gSelected].erase(step);
 
 		const int playStep = gClock.tick(bpm, context->audioSampleRate);
 		if(playStep >= 0) {
 			gPlayStep = static_cast<unsigned int>(playStep);
 			for(unsigned int i = 0; i < kSampleCount; ++i)
-				if(gSamples[i].velocity[playStep] > 0)
+				if(gSamples[i].velocity[playStep] > 0) {
 					gSamples[i].trigger(gSamples[i].velocity[playStep]);
+					gSamples[i].playingStep = playStep;
+				}
 		}
 		float mixed = 0.0f;
 		for(unsigned int i = 0; i < kSampleCount; ++i)
@@ -231,12 +243,22 @@ void render(BelaContext* context, void*)
 	gDebugVelocityPot.store(static_cast<int>(y * kFloatScale), std::memory_order_relaxed);
 	gDebugStep.store(step, std::memory_order_relaxed);
 	gDebugVelocity.store(velocity, std::memory_order_relaxed);
-	const display::State state = {
-		static_cast<unsigned int>(normalizedX * 63.0f + 0.5f),
-		static_cast<unsigned int>(normalizedY * 61.0f + 0.5f),
-		static_cast<unsigned int>(gPenDown), gPlayStep, static_cast<unsigned int>(bpm)
-	};
-	gDisplayState.store(display::pack(state), std::memory_order_relaxed);
+	for(unsigned int i = 0; i < kSampleCount; ++i) {
+		uint32_t mask = 0;
+		for(unsigned int s = 0; s < groove::kSteps; ++s)
+			if(gSamples[i].velocity[s] > 0)
+				mask |= 1u << s;
+		gDisplayMasks[i].store(mask, std::memory_order_relaxed);
+	}
+	display::State state = {};
+	const unsigned int pixelX = static_cast<unsigned int>(normalizedX * 64.0f);
+	state.x = pixelX < 64 ? pixelX : 63;
+	state.y = static_cast<unsigned int>(normalizedY * (display::kCanvasHeight - 1) + 0.5f);
+	state.pen = gPenDown;
+	state.step = gPlayStep;
+	state.bpm = bpm;
+	state.sample = gSelected;
+	gDisplayState.store(display::pack(state), std::memory_order_release);
 }
 
 void cleanup(BelaContext*, void*)

@@ -9,7 +9,10 @@ int main()
 	char name[128];
 	assert(openpty(&master, &slave, name, nullptr, nullptr) == 0);
 	DisplayUart uart(name);
-	display::State sent = {42, 17, 1, 13, 135};
+	display::State sent = {};
+	sent.x = 42; sent.y = 17; sent.pen = 1; sent.step = 13; sent.bpm = 135;
+	sent.sample = 1; sent.count = 2; sent.masks[0] = 23; sent.masks[1] = 42;
+	display::copyName(sent.name, "snare");
 	uart.send(sent);
 	char input[128];
 	const ssize_t count = read(master, input, sizeof(input));
@@ -21,6 +24,8 @@ int main()
 		valid |= reader.push(input[i], received);
 	assert(valid && received.x == sent.x && received.y == sent.y);
 	assert(received.pen == sent.pen && received.step == sent.step && received.bpm == sent.bpm);
+	assert(received.sample == 1 && received.count == 2 && received.masks[1] == 42);
+	assert(strcmp(received.name, "snare") == 0);
 	close(slave);
 	close(master);
 }

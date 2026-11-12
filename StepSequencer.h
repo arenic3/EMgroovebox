@@ -110,12 +110,20 @@ struct Sample {
 	float rateRatio = 1.0f;
 	double position = 0.0;
 	float gain = 0.0f;
+	int playingStep = -1;
 	int velocity[kSteps] = {};
 
 	void trigger(int value)
 	{
 		position = 0.0;
 		gain = static_cast<float>(value) / kMaxVelocity;
+	}
+
+	void erase(unsigned int step)
+	{
+		velocity[step] = 0;
+		if(playingStep == static_cast<int>(step))
+			gain = 0.0f;
 	}
 
 	float process()

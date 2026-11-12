@@ -13,7 +13,8 @@ files to the project and replace the placeholder names in `gSamples` in
 `render.cpp`. All listed files must exist and contain audio or setup fails
 with an error. The first channel of each file is played as mono; different
 sample rates are supported. Samples are loaded into memory, so use short
-files. Playback is mixed to every audio output.
+files. Playback is mixed to every audio output. Up to 16 samples are
+supported; each has a different display color.
 
 The pin numbers below are **zero-based Bela channel numbers**, not physical
 header pin numbers. Change the constants at the top of `render.cpp` if needed.
@@ -43,8 +44,10 @@ is especially important on Gem: do not assume the original Bela calibration.
 With the pen down, the selected sample's selected step is continuously set
 to the Y pot's velocity. Moving the X pot draws through the steps it visits.
 With the pen up, the selected sample's selected step is continuously erased,
-regardless of Y. Switching samples or pen modes immediately edits the current
-step; there is no non-editing navigation mode. Each sample has an independent row.
+regardless of Y. If that step's sample is still sounding, erasing also stops
+its current playback. Switching samples or pen modes immediately edits the
+current step; there is no non-editing navigation mode. Each sample has an
+independent row.
 A step retriggers its sample, cutting off an earlier playback of that same
 sample; different samples can overlap. Touching the Trill changes tempo
 immediately, and releasing it keeps the last tempo. The first touch is used;
@@ -62,6 +65,7 @@ also printed; see the UART guide for diagnosing sample selection.
 
 The Bela Gem sends the pot position, pen mode, actual sequencer playhead and
 BPM over UART to an ESP32 driving a 64×64 HUB75 panel. The display shows an
-etch-a-sketch trail rather than a grid; a marker across the top follows the
+etch-a-sketch trail rather than a grid. The top menu shows the selected
+sample's name, color and pen state; the marker on the bottom row follows the
 16-step playhead. See [UART and HUB75 setup](UART_HUB75.md) for the ESP32
 sketch, wiring, power, and Gem-specific UART setup.

@@ -86,7 +86,7 @@ private:
 
 	const char* device_;
 	int fd_;
-	char buffer_[64];
+	char buffer_[display::kMessageSize];
 	size_t length_, offset_;
 	bool reported_ = false;
 };

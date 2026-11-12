@@ -52,6 +52,12 @@ int main()
 	assert(sample.process() == 0.0f);
 	sample.trigger(64);
 	assert(std::fabs(sample.process() - 64.0f / 127.0f) < 0.00001f);
+	sample.velocity[3] = 127;
+	sample.playingStep = 3;
+	sample.erase(4);
+	assert(sample.gain != 0.0f && sample.velocity[3] == 127);
+	sample.erase(3);
+	assert(sample.gain == 0.0f && sample.velocity[3] == 0);
 
 	Clock clock;
 	assert(clock.tick(120, 48000) == 0);

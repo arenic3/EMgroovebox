@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "StepSequencer.h"
+#include "DisplayUart.h"
 
 namespace {
 
@@ -23,6 +24,7 @@ const int kMinBpm = 60;
 const int kMaxBpm = 180;
 const int kInitialBpm = 120;
 const int kFloatScale = 1000000;
+const char* kDisplayUart = "/dev/ttyS4";
 
 // Replace these names with WAV files added to the Bela IDE project.
 groove::Sample gSamples[] = {
@@ -39,18 +41,26 @@ groove::Clock gClock;
 unsigned int gSelected = 0;
 bool gPenDown = false;
 int gEncoderCount = 0;
+unsigned int gPlayStep = 0;
+unsigned int gPreviousPins = 0;
+bool gPinsInitialized = false;
+uint32_t gAChanges = 0, gBChanges = 0, gInvalidChanges = 0;
 
 // Only integer atomics cross between the audio and auxiliary tasks.
 std::atomic<int> gBpm(kInitialBpm);
 std::atomic<int> gDebugEncoder(0), gDebugSample(0), gDebugPen(0);
 std::atomic<int> gDebugStepPot(0), gDebugVelocityPot(0);
 std::atomic<int> gDebugStep(0), gDebugVelocity(0);
+std::atomic<int> gDebugEncoderPins(0);
+std::atomic<uint32_t> gDebugAChanges(0), gDebugBChanges(0), gDebugInvalidChanges(0);
+std::atomic<uint32_t> gDisplayState(display::pack({0, 0, 0, 0, kInitialBpm}));
 
 void controlsAndDebug(void*)
 {
 	float lastPosition = static_cast<float>(kInitialBpm - kMinBpm) / (kMaxBpm - kMinBpm);
 	unsigned int cycles = 0;
 	bool readError = false;
+	DisplayUart uart(kDisplayUart);
 	while(!Bela_stopRequested()) {
 		const int result = gTrill.readI2C();
 		if(result != 0 && !readError)
@@ -65,12 +75,17 @@ void controlsAndDebug(void*)
 			gBpm.store(groove::bpmFromPosition(lastPosition, kMinBpm, kMaxBpm),
 					std::memory_order_relaxed);
 		}
+		uart.send(display::unpack(gDisplayState.load(std::memory_order_relaxed)));
 		if(cycles++ % 25 == 0) {
 			const int sample = gDebugSample.load(std::memory_order_relaxed);
-			printf("encoder=%d sample=%d (%s) pen=%s | "
+			const int pins = gDebugEncoderPins.load(std::memory_order_relaxed);
+			printf("encoder=%d A=%d B=%d A_edges=%u B_edges=%u invalid=%u sample=%d (%s) pen=%s | "
 			       "X=%.3f step=%d Y=%.3f velocity=%d | "
 			       "trill active=%d current=%.3f last=%.3f bpm=%d\n",
-			       gDebugEncoder.load(std::memory_order_relaxed), sample + 1,
+			       gDebugEncoder.load(std::memory_order_relaxed), (pins >> 1) & 1,
+			       pins & 1, gDebugAChanges.load(std::memory_order_relaxed),
+			       gDebugBChanges.load(std::memory_order_relaxed),
+			       gDebugInvalidChanges.load(std::memory_order_relaxed), sample + 1,
 			       gSamples[sample].name,
 			       gDebugPen.load(std::memory_order_relaxed) ? "down" : "up",
 			       gDebugStepPot.load(std::memory_order_relaxed) / float(kFloatScale),
@@ -159,12 +174,24 @@ void render(BelaContext* context, void*)
 	float x = 0.0f, y = 0.0f;
 	unsigned int step = 0;
 	int velocity = 0;
+	float normalizedX = 0.0f, normalizedY = 0.0f;
+	int encoderPins = 0;
+	const int bpm = gBpm.load(std::memory_order_relaxed);
 	for(unsigned int n = 0; n < context->audioFrames; ++n) {
 		const unsigned int digitalFrame = n * context->digitalFrames / context->audioFrames;
 		const unsigned int analogFrame = n * context->analogFrames / context->audioFrames;
-		const int turn = kEncoderDirection * gEncoder.update(
-			digitalRead(context, digitalFrame, kEncoderA),
-			digitalRead(context, digitalFrame, kEncoderB));
+		const bool a = digitalRead(context, digitalFrame, kEncoderA);
+		const bool b = digitalRead(context, digitalFrame, kEncoderB);
+		encoderPins = (static_cast<int>(a) << 1) | b;
+		if(gPinsInitialized) {
+			const unsigned int changed = static_cast<unsigned int>(encoderPins) ^ gPreviousPins;
+			if(changed & 2) ++gAChanges;
+			if(changed & 1) ++gBChanges;
+			if(changed == 3) ++gInvalidChanges;
+		}
+		gPreviousPins = static_cast<unsigned int>(encoderPins);
+		gPinsInitialized = true;
+		const int turn = kEncoderDirection * gEncoder.update(a, b);
 		if(turn != 0) {
 			gEncoderCount += turn;
 			gSelected = (gSelected + kSampleCount + turn) % kSampleCount;
@@ -173,13 +200,15 @@ void render(BelaContext* context, void*)
 			gPenDown = !gPenDown;
 		x = analogRead(context, analogFrame, kStepPot);
 		y = analogRead(context, analogFrame, kVelocityPot);
-		step = groove::stepFromPot((x - kStepPotMin) / (kStepPotMax - kStepPotMin));
-		velocity = groove::velocityFromPot((y - kVelocityPotMin) / (kVelocityPotMax - kVelocityPotMin));
-		if(gPenDown)
-			gSamples[gSelected].velocity[step] = velocity;
+		normalizedX = groove::clamp01((x - kStepPotMin) / (kStepPotMax - kStepPotMin));
+		normalizedY = groove::clamp01((y - kVelocityPotMin) / (kVelocityPotMax - kVelocityPotMin));
+		step = groove::stepFromPot(normalizedX);
+		velocity = groove::velocityFromPot(normalizedY);
+		gSamples[gSelected].velocity[step] = gPenDown ? velocity : 0;
 
-		const int playStep = gClock.tick(gBpm.load(std::memory_order_relaxed), context->audioSampleRate);
+		const int playStep = gClock.tick(bpm, context->audioSampleRate);
 		if(playStep >= 0) {
+			gPlayStep = static_cast<unsigned int>(playStep);
 			for(unsigned int i = 0; i < kSampleCount; ++i)
 				if(gSamples[i].velocity[playStep] > 0)
 					gSamples[i].trigger(gSamples[i].velocity[playStep]);
@@ -192,12 +221,22 @@ void render(BelaContext* context, void*)
 			audioWrite(context, n, channel, output);
 	}
 	gDebugEncoder.store(gEncoderCount, std::memory_order_relaxed);
+	gDebugEncoderPins.store(encoderPins, std::memory_order_relaxed);
+	gDebugAChanges.store(gAChanges, std::memory_order_relaxed);
+	gDebugBChanges.store(gBChanges, std::memory_order_relaxed);
+	gDebugInvalidChanges.store(gInvalidChanges, std::memory_order_relaxed);
 	gDebugSample.store(gSelected, std::memory_order_relaxed);
 	gDebugPen.store(gPenDown, std::memory_order_relaxed);
 	gDebugStepPot.store(static_cast<int>(x * kFloatScale), std::memory_order_relaxed);
 	gDebugVelocityPot.store(static_cast<int>(y * kFloatScale), std::memory_order_relaxed);
 	gDebugStep.store(step, std::memory_order_relaxed);
 	gDebugVelocity.store(velocity, std::memory_order_relaxed);
+	const display::State state = {
+		static_cast<unsigned int>(normalizedX * 63.0f + 0.5f),
+		static_cast<unsigned int>(normalizedY * 61.0f + 0.5f),
+		static_cast<unsigned int>(gPenDown), gPlayStep, static_cast<unsigned int>(bpm)
+	};
+	gDisplayState.store(display::pack(state), std::memory_order_relaxed);
 }
 
 void cleanup(BelaContext*, void*)

@@ -6,7 +6,9 @@ empty and are kept in RAM until the project stops.
 
 ## Setup
 
-Copy `render.cpp` and `StepSequencer.h` into a Bela IDE project. Add your WAV
+Copy `render.cpp`, `StepSequencer.h`, `DisplayUart.h`, and
+`esp32/HUB75Display/DisplayProtocol.h` (keeping the same directory structure)
+into a Bela IDE project. Add your WAV
 files to the project and replace the placeholder names in `gSamples` in
 `render.cpp`. All listed files must exist and contain audio or setup fails
 with an error. The first channel of each file is played as mono; different
@@ -35,12 +37,14 @@ or change `kEncoderDirection` if it turns backwards.
 The default pot calibration assumes the original Bela's 0–4.096 V ADC range,
 so a 3.3 V pot supply reads about `0.806` at maximum. Check the console's raw
 X/Y values at both ends of each pot and adjust `kStepPotMin`, `kStepPotMax`,
-`kVelocityPotMin`, and `kVelocityPotMax` to match your board and wiring.
+`kVelocityPotMin`, and `kVelocityPotMax` to match your board and wiring. This
+is especially important on Gem: do not assume the original Bela calibration.
 
 With the pen down, the selected sample's selected step is continuously set
-to the Y pot's velocity. Moving the X pot draws through the steps it visits;
-turn velocity to zero to erase steps. Click to lift the pen before moving to
-another step or sample without editing. Each sample has an independent row.
+to the Y pot's velocity. Moving the X pot draws through the steps it visits.
+With the pen up, the selected sample's selected step is continuously erased,
+regardless of Y. Switching samples or pen modes immediately edits the current
+step; there is no non-editing navigation mode. Each sample has an independent row.
 A step retriggers its sample, cutting off an earlier playback of that same
 sample; different samples can overlap. Touching the Trill changes tempo
 immediately, and releasing it keeps the last tempo. The first touch is used;
@@ -51,4 +55,13 @@ The Bela console prints a snapshot four times per second: encoder count,
 selected sample and pen state; raw pot floats and mapped step/velocity
 integers; and Trill active status, current and last positions, and BPM.
 `current=-1` means no active touch. Diagnostics and I2C run in an auxiliary
-task rather than the audio callback.
+task rather than the audio callback. The encoder's A and B input levels are
+also printed; see the UART guide for diagnosing sample selection.
+
+## LED matrix
+
+The Bela Gem sends the pot position, pen mode, actual sequencer playhead and
+BPM over UART to an ESP32 driving a 64×64 HUB75 panel. The display shows an
+etch-a-sketch trail rather than a grid; a marker across the top follows the
+16-step playhead. See [UART and HUB75 setup](UART_HUB75.md) for the ESP32
+sketch, wiring, power, and Gem-specific UART setup.

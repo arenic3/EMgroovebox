@@ -16,27 +16,28 @@ cursor; each sample has its own trail color. When trails overlap, the sample
 with the higher index is visible and the other trail is retained underneath.
 
 Pen down draws a freehand trail and programs the selected sample. Pen up
-erases its entire four-pixel-wide step column as well as that step's sound,
-without erasing other samples. The display removes trails based on the
-sequencer's active steps, even if a UART update was missed. A Y value mapped
-to velocity zero also erases the step. The trail is still a visual history,
-not an exact visualization of the velocity saved for each step; the
-sequencer stores one velocity per sample per step. The drawing is cleared
+erases its one-pixel-wide position column and its sound, without erasing
+other samples. The display removes trails based on the sequencer's active
+positions. The trail is still a visual history: only the latest Y division
+at each position is stored for playback, even if several pixels are drawn
+there. The drawing is cleared
 when the ESP32 restarts and cannot be reconstructed from the sequencer. On a
 UART interruption the drawing stays visible, and the next position starts a
 new stroke. Up to 16 samples are supported.
 
 State is sent about 100 times per second over 115200 baud, 8 data bits, no
 parity, 1 stop bit, no flow control. Frames are ASCII
-`S,2,x,y,pen,step,bpm,sample,count,name,mask...` followed by a newline,
+`S,3,x,y,pen,step,bpm,sample,count,name,maskSample,maskLow,maskHigh`
+followed by a newline,
 with a leading newline for resynchronization. X is 0–63, Y is 0–54, pen 0
-or 1, step 0–15, BPM 1–255, and sample is a zero-based index. `count` is
-1–16 and is followed by the selected name and one decimal 16-bit active-step
-mask per sample. The ESP32 rejects malformed or out-of-range frames. Updates can be
+or 1, step 0–63, BPM 1–255, and sample is a zero-based index. `count` is
+1–16. Each frame carries one sample's index and two decimal 32-bit active
+position masks; the selected sample and all other samples are refreshed
+periodically. The ESP32 rejects malformed or out-of-range frames. Updates can be
 skipped under UART congestion; lines interpolate the positions that arrive.
 UART work and I2C run on an auxiliary task, not in the audio callback.
-Protocol version 2 requires updating both the Bela files and ESP32 sketch;
-the previous version 1 sketch cannot read these messages.
+Protocol version 3 requires updating both the Bela files and ESP32 sketch;
+previous versions cannot read these messages.
 
 ## 1. Enable UART4 on Gem
 
@@ -131,7 +132,7 @@ and GPIO 34–39 are input-only.
    filenames and pot calibration, then run the Bela project. The Bela
    console should report that UART opened; the ESP32 console should report
    `Bela UART state received`. With pen down, turning the pots draws; pen up
-   erases the current sample's step column. The orange marker on the bottom
+   erases the current sample's position column. The orange marker on the bottom
    advances as the sequencer plays.
 
 The default HUB75 driver setting is `SHIFTREG`. If your panel uses e.g.

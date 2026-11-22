@@ -21,6 +21,7 @@ MatrixPanel_I2S_DMA matrix(config);
 HardwareSerial belaSerial(1);
 display::LineReader reader;
 uint16_t canvas[kCanvasHeight][kWidth] = {};
+uint32_t masksLow[display::kMaxSamples] = {}, masksHigh[display::kMaxSamples] = {};
 bool havePosition = false;
 int oldX = 0, oldY = 0, oldPen = 0, oldSample = -1, oldStep = -1;
 char oldName[display::kNameLength + 1] = {};
@@ -57,7 +58,8 @@ void line(int x0, int y0, int x1, int y1, const display::State& state)
 	const int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
 	int error = dx + dy;
 	for(;;) {
-		if(state.masks[state.sample] & (1u << (x0 / 4))) {
+		const uint32_t mask = x0 < 32 ? masksLow[state.sample] : masksHigh[state.sample];
+		if(mask & (1u << (x0 % 32))) {
 			canvas[y0][x0] |= 1u << state.sample;
 			drawPixel(x0, y0);
 		}
@@ -75,14 +77,18 @@ void drawState(const display::State& state)
 	const int y = kCanvasHeight - 1 - state.y;
 	if(havePosition)
 		drawPixel(oldX, oldY);
-	uint16_t active[16] = {};
+	masksLow[state.maskSample] = state.maskLow;
+	masksHigh[state.maskSample] = state.maskHigh;
+	uint16_t active[64] = {};
 	for(unsigned int s = 0; s < state.count; ++s)
-		for(unsigned int step = 0; step < 16; ++step)
-			if(state.masks[s] & (1u << step))
+		for(unsigned int step = 0; step < 64; ++step) {
+			const uint32_t mask = step < 32 ? masksLow[s] : masksHigh[s];
+			if(mask & (1u << (step % 32)))
 				active[step] |= 1u << s;
+		}
 	for(int row = 0; row < kCanvasHeight; ++row) {
 		for(int col = 0; col < kWidth; ++col) {
-			const uint16_t remaining = canvas[row][col] & active[col / 4];
+			const uint16_t remaining = canvas[row][col] & active[col];
 			if(remaining != canvas[row][col]) {
 				canvas[row][col] = remaining;
 				drawPixel(col, row);
@@ -110,7 +116,7 @@ void drawState(const display::State& state)
 	}
 	if(oldStep != static_cast<int>(state.step)) {
 		matrix.fillRect(0, 63, kWidth, 1, 0);
-		matrix.fillRect(state.step * 4, 63, 4, 1, matrix.color565(255, 80, 0));
+		matrix.fillRect(state.step, 63, 1, 1, matrix.color565(255, 80, 0));
 		oldStep = state.step;
 	}
 	oldX = x;

@@ -12,7 +12,7 @@
 namespace {
 
 const unsigned int kStepPot = 1;
-const unsigned int kVelocityPot = 2;
+const unsigned int kVelocityPot = 2; // Y input; name retained for existing wiring.
 const unsigned int kEncoderA = 1;
 const unsigned int kEncoderB = 2;
 const unsigned int kEncoderButton = 3;
@@ -20,6 +20,8 @@ const int kEncoderDirection = 1;
 // Expected analogRead() values at each potentiometer's endpoints.
 const float kStepPotMin = 0.0f, kStepPotMax = 3.3f / 4.096f;
 const float kVelocityPotMin = 0.0f, kVelocityPotMax = 3.3f / 4.096f;
+const float kPotSmoothingSeconds = 0.03f;
+const float kPotHysteresis = 0.002f;
 const int kMinBpm = 60;
 const int kMaxBpm = 180;
 const int kInitialBpm = 120;
@@ -39,6 +41,9 @@ Trill gTrill;
 groove::Encoder gEncoder;
 groove::Button gButton;
 groove::Clock gClock;
+groove::PotSmoother gXSmoother, gYSmoother;
+groove::PotQuantizer gXQuantizer(groove::kSteps, kPotHysteresis);
+groove::PotQuantizer gYQuantizer(4, kPotHysteresis);
 unsigned int gSelected = 0;
 bool gPenDown = false;
 int gEncoderCount = 0;
@@ -50,12 +55,16 @@ uint32_t gAChanges = 0, gBChanges = 0, gInvalidChanges = 0;
 // Only integer atomics cross between the audio and auxiliary tasks.
 std::atomic<int> gBpm(kInitialBpm);
 std::atomic<int> gDebugEncoder(0), gDebugSample(0), gDebugPen(0);
-std::atomic<int> gDebugStepPot(0), gDebugVelocityPot(0);
-std::atomic<int> gDebugStep(0), gDebugVelocity(0);
+std::atomic<int> gDebugStepPot(0), gDebugYPot(0);
+std::atomic<int> gDebugStep(0), gDebugDivision(0);
 std::atomic<int> gDebugEncoderPins(0);
 std::atomic<uint32_t> gDebugAChanges(0), gDebugBChanges(0), gDebugInvalidChanges(0);
-std::atomic<uint32_t> gDisplayState(kInitialBpm << 17);
-std::atomic<uint32_t> gDisplayMasks[kSampleCount] = {};
+std::atomic<uint32_t> gDisplayState(kInitialBpm << 19);
+struct PatternSnapshot {
+	std::atomic<uint32_t> version{0}, low{0}, high{0};
+};
+PatternSnapshot gDisplayMasks[kSampleCount];
+uint32_t gMaskLow[kSampleCount] = {}, gMaskHigh[kSampleCount] = {};
 
 void controlsAndDebug(void*)
 {
@@ -80,14 +89,20 @@ void controlsAndDebug(void*)
 		display::State state = display::unpack(gDisplayState.load(std::memory_order_acquire));
 		state.count = kSampleCount;
 		display::copyName(state.name, gSamples[state.sample].name);
-		for(unsigned int i = 0; i < kSampleCount; ++i)
-			state.masks[i] = static_cast<uint16_t>(gDisplayMasks[i].load(std::memory_order_relaxed));
-		uart.send(state);
+		state.maskSample = cycles % 2 == 0 ? state.sample : (cycles / 2) % kSampleCount;
+		PatternSnapshot& snapshot = gDisplayMasks[state.maskSample];
+		const uint32_t version = snapshot.version.load(std::memory_order_seq_cst);
+		if(!(version & 1u)) {
+			state.maskLow = snapshot.low.load(std::memory_order_seq_cst);
+			state.maskHigh = snapshot.high.load(std::memory_order_seq_cst);
+			if(version == snapshot.version.load(std::memory_order_seq_cst))
+				uart.send(state);
+		}
 		if(cycles++ % 25 == 0) {
 			const int sample = gDebugSample.load(std::memory_order_relaxed);
 			const int pins = gDebugEncoderPins.load(std::memory_order_relaxed);
 			printf("encoder=%d A=%d B=%d A_edges=%u B_edges=%u invalid=%u sample=%d (%s) pen=%s | "
-			       "X=%.3f step=%d Y=%.3f velocity=%d | "
+			       "X=%.3f position=%d Y=%.3f division=1/%d | "
 			       "trill active=%d current=%.3f last=%.3f bpm=%d\n",
 			       gDebugEncoder.load(std::memory_order_relaxed), (pins >> 1) & 1,
 			       pins & 1, gDebugAChanges.load(std::memory_order_relaxed),
@@ -97,8 +112,8 @@ void controlsAndDebug(void*)
 			       gDebugPen.load(std::memory_order_relaxed) ? "down" : "up",
 			       gDebugStepPot.load(std::memory_order_relaxed) / float(kFloatScale),
 			       gDebugStep.load(std::memory_order_relaxed) + 1,
-			       gDebugVelocityPot.load(std::memory_order_relaxed) / float(kFloatScale),
-			       gDebugVelocity.load(std::memory_order_relaxed),
+			       gDebugYPot.load(std::memory_order_relaxed) / float(kFloatScale),
+			       gDebugDivision.load(std::memory_order_relaxed),
 			       active, position, lastPosition, gBpm.load(std::memory_order_relaxed));
 		}
 		usleep(10000);
@@ -161,6 +176,8 @@ bool setup(BelaContext* context, void*)
 	for(unsigned int i = 0; i < kSampleCount; ++i)
 		if(!loadSample(gSamples[i], context->audioSampleRate))
 			return false;
+	gXSmoother.setup(context->audioSampleRate, kPotSmoothingSeconds);
+	gYSmoother.setup(context->audioSampleRate, kPotSmoothingSeconds);
 	if(gTrill.setup(1, Trill::BAR) != 0) {
 		fprintf(stderr, "Unable to initialize Trill Bar on I2C bus 1\n");
 		return false;
@@ -180,7 +197,7 @@ void render(BelaContext* context, void*)
 	const unsigned int debounce = static_cast<unsigned int>(context->audioSampleRate * 0.01f);
 	float x = 0.0f, y = 0.0f;
 	unsigned int step = 0;
-	int velocity = 0;
+	unsigned int division = 1;
 	float normalizedX = 0.0f, normalizedY = 0.0f;
 	int encoderPins = 0;
 	const int bpm = gBpm.load(std::memory_order_relaxed);
@@ -207,21 +224,32 @@ void render(BelaContext* context, void*)
 			gPenDown = !gPenDown;
 		x = analogRead(context, analogFrame, kStepPot);
 		y = analogRead(context, analogFrame, kVelocityPot);
-		normalizedX = groove::clamp01((x - kStepPotMin) / (kStepPotMax - kStepPotMin));
-		normalizedY = groove::clamp01((y - kVelocityPotMin) / (kVelocityPotMax - kVelocityPotMin));
-		step = groove::stepFromPot(normalizedX);
-		velocity = groove::velocityFromPot(normalizedY);
-		if(gPenDown && velocity > 0)
-			gSamples[gSelected].velocity[step] = velocity;
+		normalizedX = groove::clamp01((gXSmoother.process(x) - kStepPotMin) / (kStepPotMax - kStepPotMin));
+		normalizedY = groove::clamp01((gYSmoother.process(y) - kVelocityPotMin) / (kVelocityPotMax - kVelocityPotMin));
+		step = gXQuantizer.process(normalizedX);
+		division = gYQuantizer.process(normalizedY) + 1;
+		const bool wasActive = gSamples[gSelected].divisions[step] != 0;
+		if(gPenDown)
+			gSamples[gSelected].divisions[step] = division;
 		else
 			gSamples[gSelected].erase(step);
+		if(wasActive != gPenDown) {
+			uint32_t& word = step < 32 ? gMaskLow[gSelected] : gMaskHigh[gSelected];
+			const uint32_t bit = 1u << (step % 32);
+			if(gPenDown) word |= bit; else word &= ~bit;
+			PatternSnapshot& snapshot = gDisplayMasks[gSelected];
+			snapshot.version.fetch_add(1, std::memory_order_seq_cst);
+			snapshot.low.store(gMaskLow[gSelected], std::memory_order_seq_cst);
+			snapshot.high.store(gMaskHigh[gSelected], std::memory_order_seq_cst);
+			snapshot.version.fetch_add(1, std::memory_order_seq_cst);
+		}
 
 		const int playStep = gClock.tick(bpm, context->audioSampleRate);
 		if(playStep >= 0) {
 			gPlayStep = static_cast<unsigned int>(playStep);
 			for(unsigned int i = 0; i < kSampleCount; ++i)
-				if(gSamples[i].velocity[playStep] > 0) {
-					gSamples[i].trigger(gSamples[i].velocity[playStep]);
+				if(groove::shouldTrigger(playStep, gSamples[i].divisions[playStep])) {
+					gSamples[i].trigger();
 					gSamples[i].playingStep = playStep;
 				}
 		}
@@ -240,19 +268,11 @@ void render(BelaContext* context, void*)
 	gDebugSample.store(gSelected, std::memory_order_relaxed);
 	gDebugPen.store(gPenDown, std::memory_order_relaxed);
 	gDebugStepPot.store(static_cast<int>(x * kFloatScale), std::memory_order_relaxed);
-	gDebugVelocityPot.store(static_cast<int>(y * kFloatScale), std::memory_order_relaxed);
+	gDebugYPot.store(static_cast<int>(y * kFloatScale), std::memory_order_relaxed);
 	gDebugStep.store(step, std::memory_order_relaxed);
-	gDebugVelocity.store(velocity, std::memory_order_relaxed);
-	for(unsigned int i = 0; i < kSampleCount; ++i) {
-		uint32_t mask = 0;
-		for(unsigned int s = 0; s < groove::kSteps; ++s)
-			if(gSamples[i].velocity[s] > 0)
-				mask |= 1u << s;
-		gDisplayMasks[i].store(mask, std::memory_order_relaxed);
-	}
+	gDebugDivision.store(groove::noteDenominator(division), std::memory_order_relaxed);
 	display::State state = {};
-	const unsigned int pixelX = static_cast<unsigned int>(normalizedX * 64.0f);
-	state.x = pixelX < 64 ? pixelX : 63;
+	state.x = step;
 	state.y = static_cast<unsigned int>(normalizedY * (display::kCanvasHeight - 1) + 0.5f);
 	state.pen = gPenDown;
 	state.step = gPlayStep;

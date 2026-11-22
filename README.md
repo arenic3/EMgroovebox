@@ -1,7 +1,8 @@
 # EMgroovebox
 
-A simple, sample-based 16-step sequencer for Bela. Each sample has its own
-16-step row, so several samples can play at the same time. Patterns start
+A sample-based sequencer for Bela, with 64 horizontal positions per
+four-beat loop. Each sample has its own pattern, so several samples can play
+at the same time. Patterns start
 empty and are kept in RAM until the project stops.
 
 ## Setup
@@ -21,8 +22,8 @@ header pin numbers. Change the constants at the top of `render.cpp` if needed.
 
 | Control | Connection | Function |
 | --- | --- | --- |
-| X potentiometer | analog input 1 | Select step 1–16 |
-| Y potentiometer | analog input 2 | Set velocity 0–127 |
+| X potentiometer | analog input 1 | Select position 1–64 |
+| Y potentiometer | analog input 2 | Select repeat division by height |
 | Encoder A, B | digital inputs 1, 2 | Rotate to select a sample |
 | Encoder switch | digital input 3 | Press to toggle pen down / pen up |
 | Trill Bar | I2C bus 1 SDA and SCL | Touch position sets tempo 60–180 BPM |
@@ -41,9 +42,25 @@ X/Y values at both ends of each pot and adjust `kStepPotMin`, `kStepPotMax`,
 `kVelocityPotMin`, and `kVelocityPotMax` to match your board and wiring. This
 is especially important on Gem: do not assume the original Bela calibration.
 
-With the pen down, the selected sample's selected step is continuously set
-to the Y pot's velocity. Moving the X pot draws through the steps it visits.
-With the pen up, the selected sample's selected step is continuously erased,
+Both pots use a 30 ms one-pole smoothing time constant and a small
+quantization hysteresis. Adjust `kPotSmoothingSeconds` and `kPotHysteresis`
+in `render.cpp` to tune responsiveness and noise rejection.
+
+With the pen down, X draws positions and Y stores one of four divisions at
+each position. From bottom to top, equal-height bands select **1/4, 1/8,
+1/16, and 1/32 notes**. The sample plays at a fixed level; Y no longer
+controls velocity.
+
+The loop is one bar of four quarter-note beats, split into 64 positions.
+Divisions are aligned to the start of that bar: 1/4 triggers on positions
+1, 17, 33 and 49; 1/8 every 8 positions, 1/16 every 4, and 1/32 every 2.
+A trigger only happens if that exact position is drawn for that sample.
+A single drawn position between the selected division's beats will not
+produce a sound; draw across multiple positions to get repeated hits.
+Empty positions do not trigger, but a previously triggered sample can ring
+out. Changing tempo preserves the playhead's progress.
+
+With the pen up, the selected sample's current position is continuously erased,
 regardless of Y. If that step's sample is still sounding, erasing also stops
 its current playback. Switching samples or pen modes immediately edits the
 current step; there is no non-editing navigation mode. Each sample has an
@@ -55,7 +72,7 @@ touch size is ignored. The initial tempo is 120 BPM. Position is mapped to
 integer BPM; it changes sequencer tempo, not the pitch of individual samples.
 
 The Bela console prints a snapshot four times per second: encoder count,
-selected sample and pen state; raw pot floats and mapped step/velocity
+selected sample and pen state; raw pot floats and mapped position/division
 integers; and Trill active status, current and last positions, and BPM.
 `current=-1` means no active touch. Diagnostics and I2C run in an auxiliary
 task rather than the audio callback. The encoder's A and B input levels are
@@ -67,5 +84,5 @@ The Bela Gem sends the pot position, pen mode, actual sequencer playhead and
 BPM over UART to an ESP32 driving a 64×64 HUB75 panel. The display shows an
 etch-a-sketch trail rather than a grid. The top menu shows the selected
 sample's name, color and pen state; the marker on the bottom row follows the
-16-step playhead. See [UART and HUB75 setup](UART_HUB75.md) for the ESP32
+64-position playhead. See [UART and HUB75 setup](UART_HUB75.md) for the ESP32
 sketch, wiring, power, and Gem-specific UART setup.

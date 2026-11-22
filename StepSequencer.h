@@ -7,8 +7,7 @@
 
 namespace groove {
 
-const unsigned int kSteps = 16;
-const int kMaxVelocity = 127;
+const unsigned int kSteps = 64;
 
 inline float clamp01(float value)
 {
@@ -21,10 +20,71 @@ inline unsigned int stepFromPot(float value)
 	return step < kSteps ? step : kSteps - 1;
 }
 
-inline int velocityFromPot(float value)
+inline unsigned int divisionFromPot(float value)
 {
-	return static_cast<int>(clamp01(value) * kMaxVelocity + 0.5f);
+	const unsigned int band = static_cast<unsigned int>(clamp01(value) * 4.0f);
+	return band < 4 ? band + 1 : 4;
 }
+
+inline unsigned int noteDenominator(unsigned int division)
+{
+	return 1u << (division + 1);
+}
+
+inline bool shouldTrigger(unsigned int position, unsigned int division)
+{
+	return division >= 1 && division <= 4 &&
+		position % (64 / noteDenominator(division)) == 0;
+}
+
+class PotSmoother {
+public:
+	PotSmoother() : coefficient_(1.0f), value_(0.0f), initialized_(false) {}
+	void setup(float sampleRate, float seconds)
+	{
+		coefficient_ = seconds > 0.0f ? 1.0f - expf(-1.0f / (seconds * sampleRate)) : 1.0f;
+		initialized_ = false;
+	}
+	float process(float input)
+	{
+		if(!initialized_) {
+			value_ = input;
+			initialized_ = true;
+		} else {
+			value_ += coefficient_ * (input - value_);
+		}
+		return value_;
+	}
+private:
+	float coefficient_, value_;
+	bool initialized_;
+};
+
+class PotQuantizer {
+public:
+	PotQuantizer(unsigned int bins, float hysteresis)
+		: bins_(bins), hysteresis_(hysteresis), value_(0), initialized_(false) {}
+	unsigned int process(float input)
+	{
+		input = clamp01(input);
+		if(!initialized_) {
+			value_ = static_cast<unsigned int>(input * bins_);
+			if(value_ >= bins_) value_ = bins_ - 1;
+			initialized_ = true;
+		} else {
+			while(value_ + 1 < bins_ && input >= (value_ + 1.0f) / bins_ + hysteresis_)
+				++value_;
+			while(value_ > 0 && input < value_ / static_cast<float>(bins_) - hysteresis_)
+				--value_;
+		}
+		return value_;
+	}
+private:
+	unsigned int bins_;
+	float hysteresis_;
+	unsigned int value_;
+	bool initialized_;
+};
 
 inline int bpmFromPosition(float value, int minimum, int maximum)
 {
@@ -111,17 +171,17 @@ struct Sample {
 	double position = 0.0;
 	float gain = 0.0f;
 	int playingStep = -1;
-	int velocity[kSteps] = {};
+	unsigned char divisions[kSteps] = {};
 
-	void trigger(int value)
+	void trigger()
 	{
 		position = 0.0;
-		gain = static_cast<float>(value) / kMaxVelocity;
+		gain = 1.0f;
 	}
 
 	void erase(unsigned int step)
 	{
-		velocity[step] = 0;
+		divisions[step] = 0;
 		if(playingStep == static_cast<int>(step))
 			gain = 0.0f;
 	}
@@ -145,7 +205,7 @@ class Clock {
 public:
 	Clock() : phase_(0.0), next_(0), first_(true) {}
 
-	// Sixteenth notes; phase is retained when the tempo changes.
+	// 64 positions per four-beat loop; phase is retained when tempo changes.
 	int tick(int bpm, float sampleRate)
 	{
 		int step = -1;
@@ -157,7 +217,7 @@ public:
 			step = next_;
 			next_ = (next_ + 1) % kSteps;
 		}
-		phase_ += bpm * 4.0;
+		phase_ += bpm * 16.0;
 		return step;
 	}
 

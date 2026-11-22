@@ -9,18 +9,19 @@ namespace display {
 const unsigned int kMaxSamples = 16;
 const unsigned int kNameLength = 8;
 const unsigned int kCanvasHeight = 55;
-const size_t kMessageSize = 160;
+const size_t kMessageSize = 128;
 
 struct State {
 	unsigned int x, y, pen, step, bpm, sample, count;
 	char name[kNameLength + 1];
-	uint16_t masks[kMaxSamples];
+	unsigned int maskSample;
+	uint32_t maskLow, maskHigh;
 };
 
 inline uint32_t pack(const State& state)
 {
 	return state.x | (state.y << 6) | (state.pen << 12) |
-		(state.step << 13) | (state.bpm << 17) | (state.sample << 25);
+		(state.step << 13) | (state.bpm << 19) | (state.sample << 27);
 }
 
 inline State unpack(uint32_t value)
@@ -29,9 +30,9 @@ inline State unpack(uint32_t value)
 	state.x = value & 63u;
 	state.y = (value >> 6) & 63u;
 	state.pen = (value >> 12) & 1u;
-	state.step = (value >> 13) & 15u;
-	state.bpm = (value >> 17) & 255u;
-	state.sample = (value >> 25) & 15u;
+	state.step = (value >> 13) & 63u;
+	state.bpm = (value >> 19) & 255u;
+	state.sample = (value >> 27) & 15u;
 	return state;
 }
 
@@ -50,21 +51,12 @@ inline void copyName(char* dest, const char* source)
 // A leading newline lets a receiver resynchronize after a partial write.
 inline int format(char* buffer, size_t size, const State& state)
 {
-	int length = snprintf(buffer, size, "\nS,2,%u,%u,%u,%u,%u,%u,%u,%s",
+	int length = snprintf(buffer, size, "\nS,3,%u,%u,%u,%u,%u,%u,%u,%s,%u,%lu,%lu\n",
 		state.x, state.y, state.pen, state.step, state.bpm, state.sample,
-		state.count, state.name);
+		state.count, state.name, state.maskSample,
+		static_cast<unsigned long>(state.maskLow), static_cast<unsigned long>(state.maskHigh));
 	if(length < 0 || static_cast<size_t>(length) >= size || state.count > kMaxSamples)
 		return -1;
-	for(unsigned int i = 0; i < state.count; ++i) {
-		const int written = snprintf(buffer + length, size - length, ",%u", state.masks[i]);
-		if(written < 0 || static_cast<size_t>(written) >= size - length)
-			return -1;
-		length += written;
-	}
-	if(static_cast<size_t>(length) + 1 >= size)
-		return -1;
-	buffer[length++] = '\n';
-	buffer[length] = '\0';
 	return length;
 }
 
@@ -85,13 +77,13 @@ inline bool readNumber(const char*& input, unsigned int maximum, unsigned int& v
 inline bool parse(const char* line, State& state)
 {
 	State candidate = {};
-	if(strncmp(line, "S,2,", 4) != 0)
+	if(strncmp(line, "S,3,", 4) != 0)
 		return false;
 	const char* input = line + 4;
 	if(!readNumber(input, 63, candidate.x) || *input++ != ',' ||
 	   !readNumber(input, kCanvasHeight - 1, candidate.y) || *input++ != ',' ||
 	   !readNumber(input, 1, candidate.pen) || *input++ != ',' ||
-	   !readNumber(input, 15, candidate.step) || *input++ != ',' ||
+	   !readNumber(input, 63, candidate.step) || *input++ != ',' ||
 	   !readNumber(input, 255, candidate.bpm) || *input++ != ',' ||
 	   !readNumber(input, kMaxSamples - 1, candidate.sample) || *input++ != ',' ||
 	   !readNumber(input, kMaxSamples, candidate.count) || *input++ != ',' ||
@@ -105,16 +97,14 @@ inline bool parse(const char* line, State& state)
 	}
 	if(n == 0 || *input++ != ',')
 		return false;
-	for(unsigned int i = 0; i < candidate.count; ++i) {
-		unsigned int mask;
-		if(!readNumber(input, 65535, mask))
-			return false;
-		candidate.masks[i] = static_cast<uint16_t>(mask);
-		if(i + 1 < candidate.count && *input++ != ',')
-			return false;
-	}
-	if(*input != '\0')
+	unsigned int low, high;
+	if(!readNumber(input, kMaxSamples - 1, candidate.maskSample) || *input++ != ',' ||
+	   candidate.maskSample >= candidate.count ||
+	   !readNumber(input, UINT32_MAX, low) || *input++ != ',' ||
+	   !readNumber(input, UINT32_MAX, high) || *input != '\0')
 		return false;
+	candidate.maskLow = low;
+	candidate.maskHigh = high;
 	state = candidate;
 	return true;
 }

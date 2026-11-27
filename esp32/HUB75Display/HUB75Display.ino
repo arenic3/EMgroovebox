@@ -12,9 +12,9 @@ const int kCanvasTop = 8;
 const unsigned long kLinkTimeoutMs = 500;
 
 HUB75_I2S_CFG::i2s_pins pins = {
-	25, 26, 27, 14, 33, 13, // R1 G1 B1 R2 G2 B2
-	23, 19, 18, 17, 32,       // A B C D E
-	22, 21, 16                // LAT OE CLK
+	25, 26, 27, 14, 12, 13, // R1 G1 B1 R2 G2 B2
+	23, 19, 5, 32, 18,       // A B C D E
+	4, 15, 33                // LAT OE CLK
 };
 HUB75_I2S_CFG config(kWidth, kHeight, 1, pins);
 MatrixPanel_I2S_DMA matrix(config);

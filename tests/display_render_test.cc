@@ -14,6 +14,10 @@ void send(const display::State& state)
 
 int main()
 {
+	assert(pins.r1 == 25 && pins.g1 == 26 && pins.b1 == 27);
+	assert(pins.r2 == 14 && pins.g2 == 12 && pins.b2 == 13);
+	assert(pins.a == 23 && pins.b == 19 && pins.c == 5 && pins.d == 32 && pins.e == 18);
+	assert(pins.lat == 4 && pins.oe == 15 && pins.clk == 33 && kUartRx == 34);
 	setup();
 	display::State state = {};
 	state.bpm = 120; state.count = 2; state.pen = 1; state.y = 1;

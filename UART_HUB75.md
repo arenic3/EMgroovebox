@@ -102,22 +102,23 @@ Gem grounds together.
 | HUB75 signal | ESP32 GPIO | HUB75 signal | ESP32 GPIO |
 | --- | ---: | --- | ---: |
 | R1 | 25 | R2 | 14 |
-| G1 | 26 | G2 | 33 |
+| G1 | 26 | G2 | 12 |
 | B1 | 27 | B2 | 13 |
 | A | 23 | B | 19 |
-| C | 18 | D | 17 |
-| E | 32 | CLK | 16 |
-| LAT / STB | 22 | OE | 21 |
+| C | 5 | D | 32 |
+| E | 18 | CLK | 33 |
+| LAT / STB | 4 | OE | 15 |
 
 Use the panel's specified, sufficiently rated **regulated 5 V supply** on
 its power connector, with appropriately sized wires; do not power the panel
 from a Bela or ESP32 GPIO or 3.3 V rail. Check panel current requirements.
 Power the ESP32 separately through its supported USB/5 V input, and avoid
-unintended backfeeding between supplies. The suggested output mapping avoids
-ESP32 boot strapping pins. If you change it to match an adapter, beware that
-GPIO 0, 2, 5, 12 and 15 are strapping pins: incorrect levels at reset can
-prevent boot or select an unsafe flash voltage. GPIO 6–11 are used by flash
-and GPIO 34–39 are input-only.
+unintended backfeeding between supplies. This wiring uses ESP32 boot
+strapping pins GPIO 5, 12 and 15: the panel or adapter must not drive them
+to incorrect levels at reset. In particular, GPIO 12 high at reset can
+select an incompatible flash voltage and prevent boot. If the ESP32 fails to
+boot, check the adapter's reset behavior and the ESP32 board's strapping
+requirements. GPIO 6–11 are used by flash and GPIO 34–39 are input-only.
 
 ## 4. Flash the ESP32
 

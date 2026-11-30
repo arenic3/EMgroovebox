@@ -8,7 +8,7 @@ const int kUartRx = 34;
 const int kWidth = 64;
 const int kHeight = 64;
 const int kCanvasHeight = display::kCanvasHeight;
-const int kCanvasTop = 8;
+const int kCanvasTop = 6;
 const unsigned long kLinkTimeoutMs = 500;
 
 HUB75_I2S_CFG::i2s_pins pins = {
@@ -24,6 +24,7 @@ uint16_t canvas[kCanvasHeight][kWidth] = {};
 uint32_t masksLow[display::kMaxSamples] = {}, masksHigh[display::kMaxSamples] = {};
 bool havePosition = false;
 int oldX = 0, oldY = 0, oldPen = 0, oldSample = -1, oldStep = -1;
+int oldEffect = -1, oldPreset = -1;
 char oldName[display::kNameLength + 1] = {};
 unsigned long lastMessage = 0;
 bool linkUp = false;
@@ -52,6 +53,34 @@ void drawPixel(int x, int y)
 	matrix.drawPixel(x, y + kCanvasTop, pixelColor(canvas[y][x]));
 }
 
+void drawText(int x, const char* text, uint16_t color)
+{
+	static const char* glyphs[] = {
+		"111101101101111", "010110010010111", "111001111100111", "111001111001111",
+		"101101111001001", "111100111001111", "111100111101111", "111001010010010",
+		"111101111101111", "111101111001111",
+		"010101111101101", "110101110101110", "011100100100011", "110101101101110",
+		"111100110100111", "111100110100100", "011100101101011", "101101111101101",
+		"111010010010111", "001001001101010", "101101110101101", "100100100100111",
+		"101111111101101", "101111111111101", "010101101101010", "110101110100100",
+		"010101101111011", "110101110101101", "011100010001110", "111010010010010",
+		"101101101101111", "101101101101010", "101101111111101", "101101010101101",
+		"101101010010010", "111001010100111"
+	};
+	while(*text && x + 2 < kWidth) {
+		char c = *text++;
+		if(c >= 'a' && c <= 'z') c -= 'a' - 'A';
+		const int index = c >= '0' && c <= '9' ? c - '0' :
+			(c >= 'A' && c <= 'Z' ? c - 'A' + 10 : -1);
+		if(index >= 0)
+			for(int y = 0; y < 5; ++y)
+				for(int col = 0; col < 3; ++col)
+					if(glyphs[index][y * 3 + col] == '1')
+						matrix.drawPixel(x + col, y, color);
+		x += 4;
+	}
+}
+
 void line(int x0, int y0, int x1, int y1, const display::State& state)
 {
 	const int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
@@ -77,6 +106,9 @@ void drawState(const display::State& state)
 	const int y = kCanvasHeight - 1 - state.y;
 	if(havePosition)
 		drawPixel(oldX, oldY);
+	if(oldStep >= 0)
+		for(int row = 0; row < kCanvasHeight; ++row)
+			drawPixel(oldStep, row);
 	masksLow[state.maskSample] = state.maskLow;
 	masksHigh[state.maskSample] = state.maskHigh;
 	uint16_t active[64] = {};
@@ -101,24 +133,25 @@ void drawState(const display::State& state)
 		else
 			line(x, y, x, y, state);
 	}
-	matrix.drawPixel(x, y + kCanvasTop, matrix.color565(255, 255, 255));
 	if(oldSample != static_cast<int>(state.sample) || oldPen != static_cast<int>(state.pen) ||
+	   oldEffect != static_cast<int>(state.effect) || oldPreset != static_cast<int>(state.preset) ||
 	   strcmp(oldName, state.name) != 0) {
 		matrix.fillRect(0, 0, kWidth, kCanvasTop, 0);
-		matrix.setCursor(0, 0);
-		matrix.setTextColor(sampleColor(state.sample));
-		matrix.print(state.name);
-		matrix.fillRect(49, 1, 5, 5, sampleColor(state.sample));
-		matrix.setCursor(57, 0);
-		matrix.setTextColor(matrix.color565(255, 255, 255));
-		matrix.print(state.pen ? "D" : "U");
+		const uint16_t color = sampleColor(state.sample);
+		drawText(0, state.name, color);
+		drawText(33, state.pen ? "D" : "U", color);
+		char effect[8];
+		snprintf(effect, sizeof(effect), "%s%u", state.effect ? "REV" : "BPM", state.preset);
+		drawText(40, effect, color);
 		strcpy(oldName, state.name);
+		oldEffect = state.effect;
+		oldPreset = state.preset;
 	}
-	if(oldStep != static_cast<int>(state.step)) {
-		matrix.fillRect(0, 63, kWidth, 1, 0);
-		matrix.fillRect(state.step, 63, 1, 1, matrix.color565(255, 80, 0));
-		oldStep = state.step;
-	}
+	for(int row = 0; row < kCanvasHeight; ++row)
+		matrix.drawPixel(state.step, row + kCanvasTop,
+			canvas[row][state.step] ? matrix.color565(255, 180, 60) : matrix.color565(35, 35, 35));
+	matrix.drawPixel(x, y + kCanvasTop, matrix.color565(255, 255, 255));
+	oldStep = state.step;
 	oldX = x;
 	oldY = y;
 	oldPen = state.pen;

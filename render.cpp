@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include "StepSequencer.h"
+#include "Effects.h"
 #include "DisplayUart.h"
 
 namespace {
@@ -17,13 +18,15 @@ const unsigned int kEncoderA = 1;
 const unsigned int kEncoderB = 2;
 const unsigned int kEncoderButton = 3;
 const int kEncoderDirection = 1;
+const unsigned int kEffectEncoderA = 10;
+const unsigned int kEffectEncoderB = 11;
+const unsigned int kEffectEncoderButton = 12;
+const int kEffectEncoderDirection = 1;
 // Expected analogRead() values at each potentiometer's endpoints.
 const float kStepPotMin = 0.0f, kStepPotMax = 3.3f / 4.096f;
 const float kVelocityPotMin = 0.0f, kVelocityPotMax = 3.3f / 4.096f;
 const float kPotSmoothingSeconds = 0.03f;
 const float kPotHysteresis = 0.002f;
-const int kMinBpm = 60;
-const int kMaxBpm = 180;
 const int kInitialBpm = 120;
 const int kFloatScale = 1000000;
 const char* kDisplayUart = "/dev/ttyS4";
@@ -40,6 +43,10 @@ static_assert(kSampleCount <= display::kMaxSamples, "Display supports at most 16
 Trill gTrill;
 groove::Encoder gEncoder;
 groove::Button gButton;
+groove::Encoder gEffectEncoder;
+groove::Button gEffectButton;
+groove::EffectControls gEffects;
+groove::Reverb gReverb;
 groove::Clock gClock;
 groove::PotSmoother gXSmoother, gYSmoother;
 groove::PotQuantizer gXQuantizer(groove::kSteps, kPotHysteresis);
@@ -53,11 +60,13 @@ bool gPinsInitialized = false;
 uint32_t gAChanges = 0, gBChanges = 0, gInvalidChanges = 0;
 
 // Only integer atomics cross between the audio and auxiliary tasks.
-std::atomic<int> gBpm(kInitialBpm);
+std::atomic<uint32_t> gTouch(0);
+std::atomic<uint32_t> gDisplayEffect(4u << 1);
 std::atomic<int> gDebugEncoder(0), gDebugSample(0), gDebugPen(0);
 std::atomic<int> gDebugStepPot(0), gDebugYPot(0);
 std::atomic<int> gDebugStep(0), gDebugDivision(0);
 std::atomic<int> gDebugEncoderPins(0);
+std::atomic<int> gDebugEffectPins(0);
 std::atomic<uint32_t> gDebugAChanges(0), gDebugBChanges(0), gDebugInvalidChanges(0);
 std::atomic<uint32_t> gDisplayState(kInitialBpm << 19);
 struct PatternSnapshot {
@@ -68,7 +77,7 @@ uint32_t gMaskLow[kSampleCount] = {}, gMaskHigh[kSampleCount] = {};
 
 void controlsAndDebug(void*)
 {
-	float lastPosition = static_cast<float>(kInitialBpm - kMinBpm) / (kMaxBpm - kMinBpm);
+	float lastPosition = -1.0f;
 	unsigned int cycles = 0;
 	bool readError = false;
 	DisplayUart uart(kDisplayUart);
@@ -83,10 +92,15 @@ void controlsAndDebug(void*)
 		const float position = active ? gTrill.touchLocation(0) : -1.0f;
 		if(active && position >= 0.0f) {
 			lastPosition = groove::clamp01(position);
-			gBpm.store(groove::bpmFromPosition(lastPosition, kMinBpm, kMaxBpm),
-					std::memory_order_relaxed);
-		}
+			gTouch.store(static_cast<uint32_t>(lastPosition * 65535.0f + 0.5f) + 1,
+				std::memory_order_relaxed);
+		} else
+			gTouch.store(0, std::memory_order_relaxed);
 		display::State state = display::unpack(gDisplayState.load(std::memory_order_acquire));
+		const uint32_t effectState = gDisplayEffect.load(std::memory_order_relaxed);
+		state.effect = effectState & 1u;
+		state.preset = (effectState >> 1) & 15u;
+		state.wet = (effectState >> 5) & 127u;
 		state.count = kSampleCount;
 		display::copyName(state.name, gSamples[state.sample].name);
 		state.maskSample = cycles % 2 == 0 ? state.sample : (cycles / 2) % kSampleCount;
@@ -103,7 +117,7 @@ void controlsAndDebug(void*)
 			const int pins = gDebugEncoderPins.load(std::memory_order_relaxed);
 			printf("encoder=%d A=%d B=%d A_edges=%u B_edges=%u invalid=%u sample=%d (%s) pen=%s | "
 			       "X=%.3f position=%d Y=%.3f division=1/%d | "
-			       "trill active=%d current=%.3f last=%.3f bpm=%d\n",
+			       "trill active=%d current=%.3f last=%.3f bpm=%u effect=%s preset=%u wet=%u%% effect_A=%d effect_B=%d\n",
 			       gDebugEncoder.load(std::memory_order_relaxed), (pins >> 1) & 1,
 			       pins & 1, gDebugAChanges.load(std::memory_order_relaxed),
 			       gDebugBChanges.load(std::memory_order_relaxed),
@@ -114,7 +128,10 @@ void controlsAndDebug(void*)
 			       gDebugStep.load(std::memory_order_relaxed) + 1,
 			       gDebugYPot.load(std::memory_order_relaxed) / float(kFloatScale),
 			       gDebugDivision.load(std::memory_order_relaxed),
-			       active, position, lastPosition, gBpm.load(std::memory_order_relaxed));
+			       active, position, lastPosition, state.bpm,
+			       state.effect ? "reverb" : "bpm", state.preset, state.wet,
+			       (gDebugEffectPins.load(std::memory_order_relaxed) >> 1) & 1,
+			       gDebugEffectPins.load(std::memory_order_relaxed) & 1);
 		}
 		usleep(10000);
 	}
@@ -168,9 +185,11 @@ bool setup(BelaContext* context, void*)
 	   context->analogInChannels <= kStepPot || context->analogInChannels <= kVelocityPot ||
 	   context->analogFrames == 0 || context->digitalChannels <= kEncoderA ||
 	   context->digitalChannels <= kEncoderB || context->digitalChannels <= kEncoderButton ||
+	   context->digitalChannels <= kEffectEncoderA || context->digitalChannels <= kEffectEncoderB ||
+	   context->digitalChannels <= kEffectEncoderButton ||
 	   context->digitalFrames == 0 ||
 	   kStepPotMax <= kStepPotMin || kVelocityPotMax <= kVelocityPotMin) {
-		fprintf(stderr, "Invalid audio, analog, digital, or pot calibration configuration\n");
+		fprintf(stderr, "Invalid audio or pot configuration, or unavailable digital channels 1, 2, 3, 10, 11, 12\n");
 		return false;
 	}
 	for(unsigned int i = 0; i < kSampleCount; ++i)
@@ -178,6 +197,7 @@ bool setup(BelaContext* context, void*)
 			return false;
 	gXSmoother.setup(context->audioSampleRate, kPotSmoothingSeconds);
 	gYSmoother.setup(context->audioSampleRate, kPotSmoothingSeconds);
+	gReverb.setup(context->audioSampleRate);
 	if(gTrill.setup(1, Trill::BAR) != 0) {
 		fprintf(stderr, "Unable to initialize Trill Bar on I2C bus 1\n");
 		return false;
@@ -185,6 +205,9 @@ bool setup(BelaContext* context, void*)
 	pinMode(context, 0, kEncoderA, INPUT);
 	pinMode(context, 0, kEncoderB, INPUT);
 	pinMode(context, 0, kEncoderButton, INPUT);
+	pinMode(context, 0, kEffectEncoderA, INPUT);
+	pinMode(context, 0, kEffectEncoderB, INPUT);
+	pinMode(context, 0, kEffectEncoderButton, INPUT);
 	if(!Bela_runAuxiliaryTask(controlsAndDebug)) {
 		fprintf(stderr, "Unable to start Trill and diagnostics task\n");
 		return false;
@@ -200,7 +223,10 @@ void render(BelaContext* context, void*)
 	unsigned int division = 1;
 	float normalizedX = 0.0f, normalizedY = 0.0f;
 	int encoderPins = 0;
-	const int bpm = gBpm.load(std::memory_order_relaxed);
+	int effectPins = 0;
+	const uint32_t touch = gTouch.load(std::memory_order_relaxed);
+	const bool touchActive = touch != 0;
+	const float touchPosition = touchActive ? (touch - 1) / 65535.0f : 0.0f;
 	for(unsigned int n = 0; n < context->audioFrames; ++n) {
 		const unsigned int digitalFrame = n * context->digitalFrames / context->audioFrames;
 		const unsigned int analogFrame = n * context->analogFrames / context->audioFrames;
@@ -222,6 +248,14 @@ void render(BelaContext* context, void*)
 		}
 		if(gButton.update(!digitalRead(context, digitalFrame, kEncoderButton), debounce))
 			gPenDown = !gPenDown;
+		const bool effectA = digitalRead(context, digitalFrame, kEffectEncoderA);
+		const bool effectB = digitalRead(context, digitalFrame, kEffectEncoderB);
+		effectPins = (static_cast<int>(effectA) << 1) | effectB;
+		const int effectTurn = kEffectEncoderDirection * gEffectEncoder.update(effectA, effectB);
+		gEffects.turn(effectTurn, touchActive);
+		if(gEffectButton.update(!digitalRead(context, digitalFrame, kEffectEncoderButton), debounce))
+			gEffects.press(touchActive);
+		gEffects.touch(touchActive, touchPosition);
 		x = analogRead(context, analogFrame, kStepPot);
 		y = analogRead(context, analogFrame, kVelocityPot);
 		normalizedX = groove::clamp01((gXSmoother.process(x) - kStepPotMin) / (kStepPotMax - kStepPotMin));
@@ -244,7 +278,7 @@ void render(BelaContext* context, void*)
 			snapshot.version.fetch_add(1, std::memory_order_seq_cst);
 		}
 
-		const int playStep = gClock.tick(bpm, context->audioSampleRate);
+		const int playStep = gClock.tick(gEffects.bpm(), context->audioSampleRate);
 		if(playStep >= 0) {
 			gPlayStep = static_cast<unsigned int>(playStep);
 			for(unsigned int i = 0; i < kSampleCount; ++i)
@@ -256,12 +290,14 @@ void render(BelaContext* context, void*)
 		float mixed = 0.0f;
 		for(unsigned int i = 0; i < kSampleCount; ++i)
 			mixed += gSamples[i].process();
-		const float output = tanhf(mixed * 0.5f);
+		const float output = tanhf(gReverb.process(mixed * 0.5f,
+			gEffects.reverbPreset(), gEffects.wet()));
 		for(unsigned int channel = 0; channel < context->audioOutChannels; ++channel)
 			audioWrite(context, n, channel, output);
 	}
 	gDebugEncoder.store(gEncoderCount, std::memory_order_relaxed);
 	gDebugEncoderPins.store(encoderPins, std::memory_order_relaxed);
+	gDebugEffectPins.store(effectPins, std::memory_order_relaxed);
 	gDebugAChanges.store(gAChanges, std::memory_order_relaxed);
 	gDebugBChanges.store(gBChanges, std::memory_order_relaxed);
 	gDebugInvalidChanges.store(gInvalidChanges, std::memory_order_relaxed);
@@ -276,9 +312,14 @@ void render(BelaContext* context, void*)
 	state.y = static_cast<unsigned int>(normalizedY * (display::kCanvasHeight - 1) + 0.5f);
 	state.pen = gPenDown;
 	state.step = gPlayStep;
-	state.bpm = bpm;
+	state.bpm = gEffects.bpm();
 	state.sample = gSelected;
 	gDisplayState.store(display::pack(state), std::memory_order_release);
+	const unsigned int preset = gEffects.effect() == groove::EffectControls::Bpm
+		? gEffects.bpmPreset() : gEffects.reverbPreset();
+	gDisplayEffect.store(static_cast<unsigned int>(gEffects.effect()) | (preset << 1) |
+		(static_cast<unsigned int>(gEffects.wet() * 100.0f + 0.5f) << 5),
+		std::memory_order_relaxed);
 }
 
 void cleanup(BelaContext*, void*)

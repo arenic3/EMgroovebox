@@ -8,11 +8,12 @@ namespace display {
 
 const unsigned int kMaxSamples = 16;
 const unsigned int kNameLength = 8;
-const unsigned int kCanvasHeight = 55;
+const unsigned int kCanvasHeight = 58;
 const size_t kMessageSize = 128;
 
 struct State {
 	unsigned int x, y, pen, step, bpm, sample, count;
+	unsigned int effect, preset, wet;
 	char name[kNameLength + 1];
 	unsigned int maskSample;
 	uint32_t maskLow, maskHigh;
@@ -51,10 +52,11 @@ inline void copyName(char* dest, const char* source)
 // A leading newline lets a receiver resynchronize after a partial write.
 inline int format(char* buffer, size_t size, const State& state)
 {
-	int length = snprintf(buffer, size, "\nS,3,%u,%u,%u,%u,%u,%u,%u,%s,%u,%lu,%lu\n",
+	int length = snprintf(buffer, size, "\nS,4,%u,%u,%u,%u,%u,%u,%u,%s,%u,%lu,%lu,%u,%u,%u\n",
 		state.x, state.y, state.pen, state.step, state.bpm, state.sample,
 		state.count, state.name, state.maskSample,
-		static_cast<unsigned long>(state.maskLow), static_cast<unsigned long>(state.maskHigh));
+		static_cast<unsigned long>(state.maskLow), static_cast<unsigned long>(state.maskHigh),
+		state.effect, state.preset, state.wet);
 	if(length < 0 || static_cast<size_t>(length) >= size || state.count > kMaxSamples)
 		return -1;
 	return length;
@@ -77,7 +79,7 @@ inline bool readNumber(const char*& input, unsigned int maximum, unsigned int& v
 inline bool parse(const char* line, State& state)
 {
 	State candidate = {};
-	if(strncmp(line, "S,3,", 4) != 0)
+	if(strncmp(line, "S,4,", 4) != 0)
 		return false;
 	const char* input = line + 4;
 	if(!readNumber(input, 63, candidate.x) || *input++ != ',' ||
@@ -101,7 +103,12 @@ inline bool parse(const char* line, State& state)
 	if(!readNumber(input, kMaxSamples - 1, candidate.maskSample) || *input++ != ',' ||
 	   candidate.maskSample >= candidate.count ||
 	   !readNumber(input, UINT32_MAX, low) || *input++ != ',' ||
-	   !readNumber(input, UINT32_MAX, high) || *input != '\0')
+	   !readNumber(input, UINT32_MAX, high) || *input++ != ',' ||
+	   !readNumber(input, 1, candidate.effect) || *input++ != ',' ||
+	   !readNumber(input, 10, candidate.preset) || *input++ != ',' ||
+	   !readNumber(input, 100, candidate.wet) || *input != '\0' ||
+	   (candidate.effect == 0 && candidate.preset == 0) ||
+	   (candidate.effect == 1 && candidate.preset > 2))
 		return false;
 	candidate.maskLow = low;
 	candidate.maskHigh = high;

@@ -14,8 +14,9 @@ files to the project and replace the placeholder names in `gSamples` in
 `render.cpp`. All listed files must exist and contain audio or setup fails
 with an error. The first channel of each file is played as mono; different
 sample rates are supported. Samples are loaded into memory, so use short
-files. Samples and reverb are mixed in mono, then equal-power panned to the
-left and right outputs. At least two audio output channels are required.
+files. Each sample has its own mono reverb, volume and equal-power stereo pan;
+the processed channels are then mixed to the left and right outputs. At least
+two audio output channels are required.
 Up to 16 samples are supported; each has a different display color.
 
 The pin numbers below are **zero-based Bela channel numbers**, not physical
@@ -81,27 +82,32 @@ The second encoder selects **BPM**, **REV**, **VOL**, **PAN** or **JOG**:
 - **BPM**: the Trill sets 60–240 BPM (initially 120). The menu shows the
   current BPM; the encoder switch has no BPM presets.
 - **REV**: the switch cycles **0 bypass**, **1 small room**, **2 medium
-  room**, and **3 cathedral**. The Trill adjusts the combined mono reverb's
-  dry/wet mix from 0–100% (initially 30%). Preset 0 bypasses the reverb
-  regardless of the stored wet setting.
+  room**, and **3 cathedral** for the selected sample. The Trill adjusts its
+  dry/wet mix from 0–100% (initially 30%). Preset 0 bypasses that sample's
+  reverb regardless of its stored wet setting.
 - **VOL**: the switch cycles **0 silent**, **1 half**, and **2 full**.
-  The Trill also sets the master volume continuously. The displayed preset
+  The Trill also sets the selected sample's volume continuously. The displayed preset
   is the last switch selection, not a readout of the current Trill value.
-- **PAN**: the Trill pans the mono master mix left to right with equal-power
-  gains. The switch does nothing; there are no pan presets.
+- **PAN**: the Trill pans the selected sample left to right with equal-power
+  gains. Its reverb follows the same pan. The switch does nothing; there are
+  no pan presets.
 - **JOG**: touching the Trill seeks to that position without triggering
   notes. Sliding it moves the playhead and triggers crossed notes, with sample
   playback following the movement's direction and speed (limited to 4x).
   Holding still pauses sample playback; releasing resumes forward playback
   from the current playhead position. The switch does nothing.
 
-Each setting retains its value after release and when another item is selected.
-If the Trill is held while changing selection or pressing a preset, lift it
-and touch again to adjust the new setting; this prevents an immediate jump.
+Reverb, volume and pan are stored separately for each sample; BPM and jog
+are global. Each setting retains its value after release and when another item
+or sample is selected. If the Trill is held while changing effect, pressing a
+preset, or selecting another sample while editing its effects, lift it and
+touch again to adjust the new setting; this prevents an immediate jump.
 The first touch is used, touch size is ignored, and position is inverted for
 the backwards-mounted Trill. Effect changes are smoothed
 over approximately 30 ms to reduce clicks. Reverb is a simple algorithmic
-mono effect, not a sampled room; preset and mix are stored only until restart.
+mono effect, not a sampled room; per-sample settings are stored only until
+restart. Each sample has its own reverb buffers and processing, so adding
+many samples increases memory and CPU use.
 
 The Bela console prints a snapshot four times per second: encoder count,
 selected sample and pen state; raw pot floats and mapped position/division

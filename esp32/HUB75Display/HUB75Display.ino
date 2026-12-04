@@ -29,15 +29,18 @@ char oldName[display::kNameLength + 1] = {};
 unsigned long lastMessage = 0;
 bool linkUp = false;
 
+const uint8_t sampleColors[display::kMaxSamples][3] = {
+	{32, 120, 192}, {192, 72, 32}, {40, 176, 72}, {184, 48, 132},
+	{184, 144, 24}, {120, 56, 184}, {24, 152, 136}, {184, 72, 80},
+	{88, 136, 192}, {168, 104, 32}, {112, 176, 32}, {160, 88, 176},
+	{184, 160, 88}, {40, 80, 192}, {32, 128, 104}, {192, 128, 80}
+};
+const uint8_t bandLevels[4] = {16, 32, 48, 64};
+
 uint16_t sampleColor(unsigned int sample)
 {
-	static const uint8_t colors[display::kMaxSamples][3] = {
-		{0, 160, 255}, {255, 75, 0}, {0, 220, 60}, {255, 0, 180},
-		{255, 210, 0}, {140, 50, 255}, {0, 220, 180}, {255, 80, 90},
-		{140, 200, 255}, {200, 120, 0}, {140, 255, 0}, {220, 120, 255},
-		{255, 255, 100}, {30, 80, 255}, {0, 130, 110}, {255, 150, 100}
-	};
-	return matrix.color565(colors[sample][0], colors[sample][1], colors[sample][2]);
+	return matrix.color565(sampleColors[sample][0], sampleColors[sample][1],
+		sampleColors[sample][2]);
 }
 
 uint16_t pixelColor(uint16_t samples)
@@ -51,7 +54,7 @@ uint16_t pixelColor(uint16_t samples)
 void drawPixel(int x, int y)
 {
 	const unsigned int band = (kCanvasHeight - 1 - y) * 4 / kCanvasHeight;
-	const uint8_t level = 8 + 4 * band;
+	const uint8_t level = bandLevels[band];
 	const uint16_t color = canvas[y][x] ? pixelColor(canvas[y][x])
 		: matrix.color565(level, level, level);
 	matrix.drawPixel(x, y + kCanvasTop, color);
@@ -162,8 +165,8 @@ void drawState(const display::State& state)
 	}
 	for(int row = 0; row < kCanvasHeight; ++row)
 		matrix.drawPixel(state.step, row + kCanvasTop,
-			canvas[row][state.step] ? matrix.color565(255, 180, 60) : matrix.color565(35, 35, 35));
-	matrix.drawPixel(x, y + kCanvasTop, matrix.color565(255, 255, 255));
+			canvas[row][state.step] ? matrix.color565(192, 144, 64) : matrix.color565(96, 96, 96));
+	matrix.drawPixel(x, y + kCanvasTop, matrix.color565(200, 96, 80));
 	oldStep = state.step;
 	oldX = x;
 	oldY = y;

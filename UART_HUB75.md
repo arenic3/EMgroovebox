@@ -11,11 +11,13 @@ separately, not built by the Bela IDE.
 The top six rows show the selected sample's name (first eight characters),
 `D` (pen down) or `U` (pen up), and the current BPM as `B120` for example,
 `REV0`–`REV3`, `VOL0`–`VOL2`, `PAN`, or `JOG`. The menu text uses the
-selected sample's color against a dim background. Four subtle horizontal
-bands mark the Y divisions, from 1/4 at the bottom to 1/32 at the top.
+selected sample's muted color against a dim background. Four distinct dim
+horizontal brightness bands mark the Y divisions, from 1/4 at the bottom to
+1/32 at the top. The band levels are `bandLevels` in the sketch if they need
+adjusting for your panel; keep the values within 0–100.
 A vertical line sweeps across the 64×58 canvas, highlighting trail pixels at
 the actual sequencer position.
-The white pixel is the pot cursor; Y increases upwards. Each sample has its
+The warm pixel is the pot cursor; Y increases upwards. Each sample has its
 own trail color. When trails overlap, the sample with the higher index is
 visible and the other trail is retained underneath.
 
@@ -39,7 +41,7 @@ or 1, step 0–63, BPM 1–255, and sample is a zero-based index. `count` is
 position masks; the selected sample and all other samples are refreshed
 periodically. Effect is 0 BPM, 1 reverb, 2 volume, 3 pan or 4 jog; preset
 is 0–3 for reverb, 0–2 for volume and 0 for the other effects. Wet is the
-stored reverb mix as a percentage. The ESP32
+selected sample's stored reverb mix as a percentage. The ESP32
 rejects malformed or out-of-range frames. Updates can be
 skipped under UART congestion; lines interpolate the positions that arrive.
 UART work and I2C run on an auxiliary task, not in the audio callback.

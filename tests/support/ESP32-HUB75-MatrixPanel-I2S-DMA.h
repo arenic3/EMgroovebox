@@ -15,7 +15,7 @@ public:
 	void setTextColor(uint16_t) {}
 	void print(const char*) {}
 	void clearScreen() {}
-	uint16_t color565(int r, int g, int b) { return (r << 8) | (g << 3) | (b >> 3); }
+	uint16_t color565(int r, int g, int b) { return ((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3); }
 	void drawPixel(int x, int y, uint16_t color) { pixels[y][x] = color; }
 	void fillRect(int x, int y, int w, int h, uint16_t color) {
 		for(int j = y; j < y + h; ++j)

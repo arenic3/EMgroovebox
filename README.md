@@ -51,7 +51,8 @@ quantization hysteresis. Adjust `kPotSmoothingSeconds` and `kPotHysteresis`
 in `render.cpp` to tune responsiveness and noise rejection.
 
 With the pen down, X draws positions and Y stores one of four divisions at
-each position. From bottom to top, the four dim background bands select
+each position. Three horizontal lines divide the canvas into four regions;
+from bottom to top, these select
 **1/4, 1/8, 1/16, and 1/32 notes**. The sample plays at a fixed level; Y
 does not control velocity.
 
@@ -124,7 +125,7 @@ The Bela Gem sends the pot position, pen mode, actual sequencer playhead and
 BPM over UART to an ESP32 driving a 64×64 HUB75 panel. The display shows an
 etch-a-sketch trail rather than a grid. The top menu shows the selected
 sample's name, pen state and selected effect/preset in the sample's color,
-against a dim background. The canvas has four dim Y-division bands.
+against a dim background. Three horizontal lines mark the Y-division boundaries.
 A vertical playhead follows the 64-position sequence across the canvas.
 See [UART and HUB75 setup](UART_HUB75.md) for the ESP32
 sketch, wiring, power, and Gem-specific UART setup.

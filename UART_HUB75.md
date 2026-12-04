@@ -11,10 +11,9 @@ separately, not built by the Bela IDE.
 The top six rows show the selected sample's name (first eight characters),
 `D` (pen down) or `U` (pen up), and the current BPM as `B120` for example,
 `REV0`–`REV3`, `VOL0`–`VOL2`, `PAN`, or `JOG`. The menu text uses the
-selected sample's muted color against a dim background. Four distinct dim
-horizontal brightness bands mark the Y divisions, from 1/4 at the bottom to
-1/32 at the top. The band levels are `bandLevels` in the sketch if they need
-adjusting for your panel; keep the values within 0–100.
+selected sample's muted color against a dim background. Three horizontal
+lines divide the canvas into four Y-division regions, from 1/4 at the bottom
+to 1/32 at the top. The lines appear behind the trail, cursor and playhead.
 A vertical line sweeps across the 64×58 canvas, highlighting trail pixels at
 the actual sequencer position.
 The warm pixel is the pot cursor; Y increases upwards. Each sample has its

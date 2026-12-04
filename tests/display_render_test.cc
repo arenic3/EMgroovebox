@@ -27,14 +27,31 @@ int main()
 		assert(above200 < 2 && above100 < 3);
 	}
 	setup();
-	for(int y = 0; y < kCanvasHeight; ++y) {
-		const int band = (kCanvasHeight - 1 - y) * 4 / kCanvasHeight;
-		const int level = bandLevels[band];
-		assert(matrix.pixels[y + kCanvasTop][0] == matrix.color565(level, level, level));
+	for(int y = 0; y < kCanvasHeight; ++y)
+		for(int x = 0; x < kWidth; ++x) {
+			const bool divider = y == 13 || y == 28 || y == 42;
+			assert(matrix.pixels[y + kCanvasTop][x] == (divider
+				? matrix.color565(56, 96, 104) : matrix.color565(0, 0, 0)));
+		}
+	{
+		display::State guide = {};
+		guide.bpm = 120; guide.count = 1; guide.pen = 1;
+		guide.x = 20; guide.y = 15; guide.step = 4;
+		guide.maskLow = 1u << 20;
+		display::copyName(guide.name, "Kick");
+		send(guide);
+		assert(canvas[42][20] == 1);
+		guide.x = 21; guide.step = 20; guide.maskLow |= 1u << 21;
+		send(guide);
+		assert(matrix.pixels[48][20] == matrix.color565(192, 144, 64));
+		guide.step = 4;
+		send(guide);
+		assert(matrix.pixels[48][20] == sampleColor(0));
+		guide.pen = 0; guide.maskLow = 0; guide.x = 22;
+		send(guide);
+		assert(canvas[42][20] == 0);
+		assert(matrix.pixels[48][20] == matrix.color565(56, 96, 104));
 	}
-	for(int i = 1; i < 4; ++i)
-		assert(matrix.color565(bandLevels[i], bandLevels[i], bandLevels[i]) !=
-			matrix.color565(bandLevels[i - 1], bandLevels[i - 1], bandLevels[i - 1]));
 	display::State state = {};
 	state.bpm = 120; state.count = 2; state.pen = 1; state.y = 1;
 	display::copyName(state.name, "Kick");
@@ -50,7 +67,7 @@ int main()
 	send(state);
 	assert(canvas[56][1] == 1 && canvas[56][5] == 1);
 	assert(matrix.pixels[6][3] == matrix.color565(96, 96, 96));
-	assert(matrix.pixels[6][0] == matrix.color565(64, 64, 64));
+	assert(matrix.pixels[6][0] == matrix.color565(0, 0, 0));
 	state.sample = 1; state.x = 1; state.maskSample = 1; state.maskLow = (1u << 1);
 	display::copyName(state.name, "Snare");
 	send(state);
@@ -68,7 +85,7 @@ int main()
 	state.step = 7;
 	send(state);
 	assert(matrix.pixels[62][5] == sampleColor(0));
-	assert(matrix.pixels[6][5] == matrix.color565(64, 64, 64));
+	assert(matrix.pixels[6][5] == matrix.color565(0, 0, 0));
 	assert(matrix.pixels[6][7] == matrix.color565(96, 96, 96));
 	state.effect = 1; state.preset = 2;
 	send(state);

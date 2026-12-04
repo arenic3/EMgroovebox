@@ -35,8 +35,6 @@ const uint8_t sampleColors[display::kMaxSamples][3] = {
 	{88, 136, 192}, {168, 104, 32}, {112, 176, 32}, {160, 88, 176},
 	{184, 160, 88}, {40, 80, 192}, {32, 128, 104}, {192, 128, 80}
 };
-const uint8_t bandLevels[4] = {16, 32, 48, 64};
-
 uint16_t sampleColor(unsigned int sample)
 {
 	return matrix.color565(sampleColors[sample][0], sampleColors[sample][1],
@@ -53,10 +51,11 @@ uint16_t pixelColor(uint16_t samples)
 
 void drawPixel(int x, int y)
 {
-	const unsigned int band = (kCanvasHeight - 1 - y) * 4 / kCanvasHeight;
-	const uint8_t level = bandLevels[band];
+	const int position = kCanvasHeight - 1 - y;
+	const bool divider = position > 0 &&
+		position * 4 / kCanvasHeight != (position - 1) * 4 / kCanvasHeight;
 	const uint16_t color = canvas[y][x] ? pixelColor(canvas[y][x])
-		: matrix.color565(level, level, level);
+		: divider ? matrix.color565(56, 96, 104) : matrix.color565(0, 0, 0);
 	matrix.drawPixel(x, y + kCanvasTop, color);
 }
 

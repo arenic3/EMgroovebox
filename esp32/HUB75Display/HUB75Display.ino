@@ -24,7 +24,7 @@ uint16_t canvas[kCanvasHeight][kWidth] = {};
 uint32_t masksLow[display::kMaxSamples] = {}, masksHigh[display::kMaxSamples] = {};
 bool havePosition = false;
 int oldX = 0, oldY = 0, oldPen = 0, oldSample = -1, oldStep = -1;
-int oldEffect = -1, oldPreset = -1;
+int oldEffect = -1, oldPreset = -1, oldBpm = -1;
 char oldName[display::kNameLength + 1] = {};
 unsigned long lastMessage = 0;
 bool linkUp = false;
@@ -50,7 +50,11 @@ uint16_t pixelColor(uint16_t samples)
 
 void drawPixel(int x, int y)
 {
-	matrix.drawPixel(x, y + kCanvasTop, pixelColor(canvas[y][x]));
+	const unsigned int band = (kCanvasHeight - 1 - y) * 4 / kCanvasHeight;
+	const uint8_t level = 8 + 4 * band;
+	const uint16_t color = canvas[y][x] ? pixelColor(canvas[y][x])
+		: matrix.color565(level, level, level);
+	matrix.drawPixel(x, y + kCanvasTop, color);
 }
 
 void drawText(int x, const char* text, uint16_t color)
@@ -135,17 +139,26 @@ void drawState(const display::State& state)
 	}
 	if(oldSample != static_cast<int>(state.sample) || oldPen != static_cast<int>(state.pen) ||
 	   oldEffect != static_cast<int>(state.effect) || oldPreset != static_cast<int>(state.preset) ||
+	   (state.effect == 0 && oldBpm != static_cast<int>(state.bpm)) ||
 	   strcmp(oldName, state.name) != 0) {
-		matrix.fillRect(0, 0, kWidth, kCanvasTop, 0);
+		matrix.fillRect(0, 0, kWidth, kCanvasTop, matrix.color565(8, 8, 8));
 		const uint16_t color = sampleColor(state.sample);
 		drawText(0, state.name, color);
 		drawText(33, state.pen ? "D" : "U", color);
 		char effect[8];
-		snprintf(effect, sizeof(effect), "%s%u", state.effect ? "REV" : "BPM", state.preset);
+		if(state.effect == 0)
+			snprintf(effect, sizeof(effect), "B%u", state.bpm);
+		else if(state.effect == 1)
+			snprintf(effect, sizeof(effect), "REV%u", state.preset);
+		else if(state.effect == 2)
+			snprintf(effect, sizeof(effect), "VOL%u", state.preset);
+		else
+			snprintf(effect, sizeof(effect), "%s", state.effect == 3 ? "PAN" : "JOG");
 		drawText(40, effect, color);
 		strcpy(oldName, state.name);
 		oldEffect = state.effect;
 		oldPreset = state.preset;
+		oldBpm = state.bpm;
 	}
 	for(int row = 0; row < kCanvasHeight; ++row)
 		matrix.drawPixel(state.step, row + kCanvasTop,
@@ -172,6 +185,9 @@ void setup()
 	}
 	matrix.setBrightness8(40);
 	matrix.clearScreen();
+	for(int row = 0; row < kCanvasHeight; ++row)
+		for(int col = 0; col < kWidth; ++col)
+			drawPixel(col, row);
 	matrix.setTextSize(1);
 	matrix.setTextWrap(false);
 	Serial.println("Waiting for Bela UART state on GPIO34");

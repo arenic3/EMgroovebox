@@ -26,6 +26,16 @@ inline unsigned int divisionFromPot(float value)
 	return band < 4 ? band + 1 : 4;
 }
 
+inline unsigned int divisionCanvasY(float value, unsigned int division, unsigned int height)
+{
+	const unsigned int band = division - 1;
+	const unsigned int start = (height * band + 3) / 4;
+	const unsigned int end = (height * (band + 1) + 3) / 4;
+	const unsigned int offset = static_cast<unsigned int>(
+		clamp01(value * 4.0f - band) * (end - start));
+	return start + (offset < end - start ? offset : end - start - 1);
+}
+
 inline unsigned int noteDenominator(unsigned int division)
 {
 	return 1u << (division + 1);
@@ -170,12 +180,15 @@ struct Sample {
 	float rateRatio = 1.0f;
 	double position = 0.0;
 	float gain = 0.0f;
+	float playbackSpeed = 1.0f;
+	double beatPhase = 0.0;
 	int playingStep = -1;
 	unsigned char divisions[kSteps] = {};
 
-	void trigger()
+	void trigger(float speed = 1.0f)
 	{
-		position = 0.0;
+		playbackSpeed = speed;
+		position = speed < 0.0f && !audio.empty() ? audio.size() - 1 : 0.0;
 		gain = 1.0f;
 	}
 
@@ -188,7 +201,7 @@ struct Sample {
 
 	float process()
 	{
-		if(gain == 0.0f || position >= audio.size()) {
+		if(gain == 0.0f || position < 0.0 || position >= audio.size()) {
 			gain = 0.0f;
 			return 0.0f;
 		}
@@ -196,9 +209,60 @@ struct Sample {
 		const size_t next = index + 1 < audio.size() ? index + 1 : index;
 		const float fraction = static_cast<float>(position - index);
 		const float output = (audio[index] + (audio[next] - audio[index]) * fraction) * gain;
-		position += rateRatio;
+		position += rateRatio * playbackSpeed;
 		return output;
 	}
+};
+
+// Returns the last beat crossed in either direction whose position is drawn.
+inline int crossedBeat(const Sample& sample, double from, double to)
+{
+	if(from == to) return -1;
+	int found = -1;
+	double best = from;
+	for(unsigned int division = 1; division <= 4; ++division) {
+		const double count = noteDenominator(division);
+		const double phase = sample.beatPhase;
+		if(to > from) {
+			const int first = static_cast<int>(floor((from - phase) * count));
+			const int last = static_cast<int>(floor((to - phase) * count));
+			for(int n = first + 1; n <= last; ++n) {
+				const double beat = phase + n / count;
+				const double wrapped = beat - floor(beat);
+				const unsigned int column = wrapped >= 1.0 ? kSteps - 1 :
+					static_cast<unsigned int>(wrapped * kSteps);
+				if(sample.divisions[column] == division && (found < 0 || beat > best)) {
+					found = column; best = beat;
+				}
+			}
+		} else {
+			const int first = static_cast<int>(ceil((from - phase) * count)) - 1;
+			const int last = static_cast<int>(ceil((to - phase) * count));
+			for(int n = first; n >= last; --n) {
+				const double beat = phase + n / count;
+				const double wrapped = beat - floor(beat);
+				const unsigned int column = wrapped >= 1.0 ? kSteps - 1 :
+					static_cast<unsigned int>(wrapped * kSteps);
+				if(sample.divisions[column] == division && (found < 0 || beat < best)) {
+					found = column; best = beat;
+				}
+			}
+		}
+	}
+	return found;
+}
+
+class Transport {
+public:
+	double position() const { return position_; }
+	double next(int bpm, float sampleRate) const
+	{
+		return position_ + bpm / (240.0 * sampleRate);
+	}
+	void seek(double position) { position_ = position < 0 ? 0 : (position >= 1 ? 0.999999999 : position); }
+	void advanceTo(double position) { position_ = position >= 1.0 ? position - 1.0 : position; }
+private:
+	double position_ = 0.0;
 };
 
 class Clock {

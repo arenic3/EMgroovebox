@@ -26,13 +26,19 @@ int main()
 	assert(result.effect == 1 && result.preset == 2 && result.wet == 100);
 	assert(!display::parse("", result));
 	assert(!display::parse("S,2,1,1,1,1,120", result));
-	assert(!display::parse("S,4,64,0,1,0,120,0,1,kick,0,1,2,0,1,30", result));
-	assert(!display::parse("S,4,0,58,1,0,120,0,1,kick,0,1,2,0,1,30", result));
-	assert(!display::parse("S,4,0,0,1,64,120,0,1,kick,0,1,2,0,1,30", result));
-	assert(!display::parse("S,4,0,0,1,0,120,0,1,kick,1,1,2,0,1,30", result));
-	assert(!display::parse("S,4,0,0,1,0,120,0,1,kick,0,4294967296,2,0,1,30", result));
-	assert(!display::parse("S,4,0,0,1,0,120,0,1,kick,0,1,2,1,3,30", result));
-	assert(!display::parse("S,4,0,0,1,0,120,0,1,kick,0,1,2,0,1,101", result));
+	assert(!display::parse("S,4,0,0,1,0,120,0,1,kick,0,1,2,1,2,30", result));
+	assert(!display::parse("S,5,64,0,1,0,120,0,1,kick,0,1,2,0,0,30", result));
+	assert(!display::parse("S,5,0,58,1,0,120,0,1,kick,0,1,2,0,0,30", result));
+	assert(!display::parse("S,5,0,0,1,64,120,0,1,kick,0,1,2,0,0,30", result));
+	assert(!display::parse("S,5,0,0,1,0,120,0,1,kick,1,1,2,0,0,30", result));
+	assert(!display::parse("S,5,0,0,1,0,120,0,1,kick,0,4294967296,2,0,0,30", result));
+	assert(!display::parse("S,5,0,0,1,0,120,0,1,kick,0,1,2,1,4,30", result));
+	assert(!display::parse("S,5,0,0,1,0,120,0,1,kick,0,1,2,2,3,30", result));
+	assert(!display::parse("S,5,0,0,1,0,120,0,1,kick,0,1,2,4,1,30", result));
+	assert(!display::parse("S,5,0,0,1,0,120,0,1,kick,0,1,2,0,0,101", result));
+	assert(display::parse("S,5,0,0,1,0,120,0,1,kick,0,1,2,1,3,30", result));
+	assert(display::parse("S,5,0,0,1,0,120,0,1,kick,0,1,2,2,2,30", result));
+	assert(display::parse("S,5,0,0,1,0,120,0,1,kick,0,1,2,4,0,30", result));
 	for(unsigned int i = 0; i < display::kMessageSize + 10; ++i)
 		assert(!reader.push('x', result));
 	assert(!reader.push('\n', result));

@@ -9,9 +9,12 @@ separately, not built by the Bela IDE.
 ## What the screen shows
 
 The top six rows show the selected sample's name (first eight characters),
-`D` (pen down) or `U` (pen up), and `BPM1`–`BPM10` or `REV0`–`REV2`.
-The whole menu uses the selected sample's color. A vertical line sweeps across
-the 64×58 canvas, highlighting trail pixels at the actual sequencer position.
+`D` (pen down) or `U` (pen up), and the current BPM as `B120` for example,
+`REV0`–`REV3`, `VOL0`–`VOL2`, `PAN`, or `JOG`. The menu text uses the
+selected sample's color against a dim background. Four subtle horizontal
+bands mark the Y divisions, from 1/4 at the bottom to 1/32 at the top.
+A vertical line sweeps across the 64×58 canvas, highlighting trail pixels at
+the actual sequencer position.
 The white pixel is the pot cursor; Y increases upwards. Each sample has its
 own trail color. When trails overlap, the sample with the higher index is
 visible and the other trail is retained underneath.
@@ -28,18 +31,19 @@ new stroke. Up to 16 samples are supported.
 
 State is sent about 100 times per second over 115200 baud, 8 data bits, no
 parity, 1 stop bit, no flow control. Frames are ASCII
-`S,4,x,y,pen,step,bpm,sample,count,name,maskSample,maskLow,maskHigh,effect,preset,wet`
+`S,5,x,y,pen,step,bpm,sample,count,name,maskSample,maskLow,maskHigh,effect,preset,wet`
 followed by a newline,
 with a leading newline for resynchronization. X is 0–63, Y is 0–57, pen 0
 or 1, step 0–63, BPM 1–255, and sample is a zero-based index. `count` is
 1–16. Each frame carries one sample's index and two decimal 32-bit active
 position masks; the selected sample and all other samples are refreshed
-periodically. Effect is 0 for BPM or 1 for reverb; preset is 1–10 for BPM
-or 0–2 for reverb; wet is the stored reverb mix as a percentage. The ESP32
+periodically. Effect is 0 BPM, 1 reverb, 2 volume, 3 pan or 4 jog; preset
+is 0–3 for reverb, 0–2 for volume and 0 for the other effects. Wet is the
+stored reverb mix as a percentage. The ESP32
 rejects malformed or out-of-range frames. Updates can be
 skipped under UART congestion; lines interpolate the positions that arrive.
 UART work and I2C run on an auxiliary task, not in the audio callback.
-Protocol version 4 requires updating both the Bela files and ESP32 sketch;
+Protocol version 5 requires updating both the Bela files and ESP32 sketch;
 previous versions cannot read these messages.
 
 ## 1. Enable UART4 on Gem

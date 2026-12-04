@@ -12,6 +12,13 @@ int main()
 	assert(divisionFromPot(0.25f) == 2 && divisionFromPot(0.5f) == 3);
 	assert(divisionFromPot(0.75f) == 4 && divisionFromPot(1.0f) == 4);
 	for(unsigned int division = 1; division <= 4; ++division) {
+		for(unsigned int i = 0; i <= 100; ++i) {
+			const float value = i / 100.0f;
+			const unsigned int y = divisionCanvasY(value, division, 58);
+			assert(y < 58 && y * 4 / 58 == division - 1);
+		}
+	}
+	for(unsigned int division = 1; division <= 4; ++division) {
 		unsigned int triggers = 0;
 		for(unsigned int position = 0; position < 64; ++position)
 			triggers += shouldTrigger(position, division);
@@ -80,6 +87,46 @@ int main()
 	assert(sample.gain != 0.0f && sample.divisions[3] == 4);
 	sample.erase(3);
 	assert(sample.gain == 0.0f && sample.divisions[3] == 0);
+
+	sample.trigger(-1.0f);
+	assert(sample.process() == 0.0f);
+	assert(sample.process() == 0.5f);
+	assert(sample.process() == 1.0f);
+	assert(sample.process() == 0.0f);
+
+	Sample rhythm("rhythm", "test.wav");
+	rhythm.beatPhase = 0.01;
+	rhythm.divisions[0] = 4;
+	rhythm.divisions[2] = 4;
+	rhythm.divisions[62] = 4;
+	assert(crossedBeat(rhythm, 0.0, 0.01) == 0);
+	assert(crossedBeat(rhythm, 0.01, 0.02) == -1);
+	assert(crossedBeat(rhythm, 0.0, 0.05) == 2);
+	assert(crossedBeat(rhythm, 0.05, 0.01) == 0);
+	assert(crossedBeat(rhythm, 0.01, 0.0) == -1);
+	assert(crossedBeat(rhythm, 0.95, 1.01) == 0);
+	assert(crossedBeat(rhythm, 0.02, -0.03) == 62);
+	rhythm.erase(0);
+	assert(crossedBeat(rhythm, 0.0, 0.01) == -1);
+	rhythm.beatPhase = 1.0;
+	rhythm.divisions[0] = 4;
+	assert(crossedBeat(rhythm, 0.99, 1.0) == 0);
+	assert(crossedBeat(rhythm, 0.01, 0.0) == 0);
+	Transport transport;
+	transport.seek(0.99999);
+	const double next = transport.next(120, 48000);
+	assert(next > 1.0 && crossedBeat(rhythm, transport.position(), next) == 0);
+	transport.advanceTo(next);
+	assert(transport.position() >= 0.0 && transport.position() < 0.001);
+	Sample scrub("scrub", "test.wav");
+	for(unsigned int i = 0; i < kSteps; i += 2)
+		scrub.divisions[i] = 4;
+	unsigned int forwardHits = 0, reverseHits = 0;
+	for(int i = 0; i < 480; ++i) {
+		forwardHits += crossedBeat(scrub, i / 480.0, (i + 1) / 480.0) >= 0;
+		reverseHits += crossedBeat(scrub, 1.0 - i / 480.0, 1.0 - (i + 1) / 480.0) >= 0;
+	}
+	assert(forwardHits == 32 && reverseHits == 32);
 
 	Clock clock;
 	assert(clock.tick(120, 48000) == 0);

@@ -47,7 +47,7 @@ groove::Encoder gEffectEncoder;
 groove::Button gEffectButton;
 groove::EffectControls gEffects;
 groove::Reverb gReverb;
-groove::Clock gClock;
+groove::Transport gTransport;
 groove::PotSmoother gXSmoother, gYSmoother;
 groove::PotQuantizer gXQuantizer(groove::kSteps, kPotHysteresis);
 groove::PotQuantizer gYQuantizer(4, kPotHysteresis);
@@ -61,7 +61,7 @@ uint32_t gAChanges = 0, gBChanges = 0, gInvalidChanges = 0;
 
 // Only integer atomics cross between the audio and auxiliary tasks.
 std::atomic<uint32_t> gTouch(0);
-std::atomic<uint32_t> gDisplayEffect(4u << 1);
+std::atomic<uint32_t> gDisplayEffect(0);
 std::atomic<int> gDebugEncoder(0), gDebugSample(0), gDebugPen(0);
 std::atomic<int> gDebugStepPot(0), gDebugYPot(0);
 std::atomic<int> gDebugStep(0), gDebugDivision(0);
@@ -91,16 +91,16 @@ void controlsAndDebug(void*)
 		const bool active = !readError && gTrill.getNumTouches() > 0;
 		const float position = active ? gTrill.touchLocation(0) : -1.0f;
 		if(active && position >= 0.0f) {
-			lastPosition = groove::clamp01(position);
+			lastPosition = 1.0f - groove::clamp01(position);
 			gTouch.store(static_cast<uint32_t>(lastPosition * 65535.0f + 0.5f) + 1,
 				std::memory_order_relaxed);
 		} else
 			gTouch.store(0, std::memory_order_relaxed);
 		display::State state = display::unpack(gDisplayState.load(std::memory_order_acquire));
 		const uint32_t effectState = gDisplayEffect.load(std::memory_order_relaxed);
-		state.effect = effectState & 1u;
-		state.preset = (effectState >> 1) & 15u;
-		state.wet = (effectState >> 5) & 127u;
+		state.effect = effectState & 7u;
+		state.preset = (effectState >> 3) & 15u;
+		state.wet = (effectState >> 7) & 127u;
 		state.count = kSampleCount;
 		display::copyName(state.name, gSamples[state.sample].name);
 		state.maskSample = cycles % 2 == 0 ? state.sample : (cycles / 2) % kSampleCount;
@@ -117,7 +117,7 @@ void controlsAndDebug(void*)
 			const int pins = gDebugEncoderPins.load(std::memory_order_relaxed);
 			printf("encoder=%d A=%d B=%d A_edges=%u B_edges=%u invalid=%u sample=%d (%s) pen=%s | "
 			       "X=%.3f position=%d Y=%.3f division=1/%d | "
-			       "trill active=%d current=%.3f last=%.3f bpm=%u effect=%s preset=%u wet=%u%% effect_A=%d effect_B=%d\n",
+			       "trill active=%d raw=%.3f mapped=%.3f bpm=%u effect=%s preset=%u wet=%u%% effect_A=%d effect_B=%d\n",
 			       gDebugEncoder.load(std::memory_order_relaxed), (pins >> 1) & 1,
 			       pins & 1, gDebugAChanges.load(std::memory_order_relaxed),
 			       gDebugBChanges.load(std::memory_order_relaxed),
@@ -129,7 +129,9 @@ void controlsAndDebug(void*)
 			       gDebugYPot.load(std::memory_order_relaxed) / float(kFloatScale),
 			       gDebugDivision.load(std::memory_order_relaxed),
 			       active, position, lastPosition, state.bpm,
-			       state.effect ? "reverb" : "bpm", state.preset, state.wet,
+			       state.effect == 0 ? "bpm" : state.effect == 1 ? "reverb" :
+			       state.effect == 2 ? "volume" : state.effect == 3 ? "pan" : "jog",
+			       state.preset, state.wet,
 			       (gDebugEffectPins.load(std::memory_order_relaxed) >> 1) & 1,
 			       gDebugEffectPins.load(std::memory_order_relaxed) & 1);
 		}
@@ -181,7 +183,7 @@ bool loadSample(groove::Sample& sample, float outputRate)
 
 bool setup(BelaContext* context, void*)
 {
-	if(context->audioSampleRate <= 0 || context->audioOutChannels == 0 ||
+	if(context->audioSampleRate <= 0 || context->audioOutChannels < 2 ||
 	   context->analogInChannels <= kStepPot || context->analogInChannels <= kVelocityPot ||
 	   context->analogFrames == 0 || context->digitalChannels <= kEncoderA ||
 	   context->digitalChannels <= kEncoderB || context->digitalChannels <= kEncoderButton ||
@@ -189,7 +191,7 @@ bool setup(BelaContext* context, void*)
 	   context->digitalChannels <= kEffectEncoderButton ||
 	   context->digitalFrames == 0 ||
 	   kStepPotMax <= kStepPotMin || kVelocityPotMax <= kVelocityPotMin) {
-		fprintf(stderr, "Invalid audio or pot configuration, or unavailable digital channels 1, 2, 3, 10, 11, 12\n");
+		fprintf(stderr, "Two audio outputs and valid pot and digital channels 1, 2, 3, 10, 11, 12 are required\n");
 		return false;
 	}
 	for(unsigned int i = 0; i < kSampleCount; ++i)
@@ -224,6 +226,10 @@ void render(BelaContext* context, void*)
 	float normalizedX = 0.0f, normalizedY = 0.0f;
 	int encoderPins = 0;
 	int effectPins = 0;
+	static bool wasJogging = false, strokePending = false;
+	static double lastJog = 0.0, jogIncrement = 0.0;
+	static float volume = 1.0f, pan = 0.5f;
+	const float smoothing = 1.0f - expf(-1.0f / (0.03f * context->audioSampleRate));
 	const uint32_t touch = gTouch.load(std::memory_order_relaxed);
 	const bool touchActive = touch != 0;
 	const float touchPosition = touchActive ? (touch - 1) / 65535.0f : 0.0f;
@@ -245,9 +251,12 @@ void render(BelaContext* context, void*)
 		if(turn != 0) {
 			gEncoderCount += turn;
 			gSelected = (gSelected + kSampleCount + turn) % kSampleCount;
+			if(gPenDown) strokePending = true;
 		}
-		if(gButton.update(!digitalRead(context, digitalFrame, kEncoderButton), debounce))
+		if(gButton.update(!digitalRead(context, digitalFrame, kEncoderButton), debounce)) {
 			gPenDown = !gPenDown;
+			if(gPenDown) strokePending = true;
+		}
 		const bool effectA = digitalRead(context, digitalFrame, kEffectEncoderA);
 		const bool effectB = digitalRead(context, digitalFrame, kEffectEncoderB);
 		effectPins = (static_cast<int>(effectA) << 1) | effectB;
@@ -260,6 +269,10 @@ void render(BelaContext* context, void*)
 		y = analogRead(context, analogFrame, kVelocityPot);
 		normalizedX = groove::clamp01((gXSmoother.process(x) - kStepPotMin) / (kStepPotMax - kStepPotMin));
 		normalizedY = groove::clamp01((gYSmoother.process(y) - kVelocityPotMin) / (kVelocityPotMax - kVelocityPotMin));
+		if(strokePending) {
+			gSamples[gSelected].beatPhase = normalizedX;
+			strokePending = false;
+		}
 		step = gXQuantizer.process(normalizedX);
 		division = gYQuantizer.process(normalizedY) + 1;
 		const bool wasActive = gSamples[gSelected].divisions[step] != 0;
@@ -278,22 +291,59 @@ void render(BelaContext* context, void*)
 			snapshot.version.fetch_add(1, std::memory_order_seq_cst);
 		}
 
-		const int playStep = gClock.tick(gEffects.bpm(), context->audioSampleRate);
-		if(playStep >= 0) {
-			gPlayStep = static_cast<unsigned int>(playStep);
-			for(unsigned int i = 0; i < kSampleCount; ++i)
-				if(groove::shouldTrigger(playStep, gSamples[i].divisions[playStep])) {
-					gSamples[i].trigger();
-					gSamples[i].playingStep = playStep;
+		const bool jogging = gEffects.jogging();
+		double from = gTransport.position(), to = from;
+		float speed = 1.0f;
+		if(jogging) {
+			const double target = gEffects.jog() >= 1.0f ? 0.999999999 : gEffects.jog();
+			if(!wasJogging) {
+				gTransport.seek(target);
+				from = to = target;
+				lastJog = target;
+				jogIncrement = 0.0;
+			} else {
+				if(target != lastJog) {
+					jogIncrement = (target - from) / (0.01 * context->audioSampleRate);
+					lastJog = target;
 				}
+				to = from + jogIncrement;
+				if((jogIncrement > 0 && to >= target) || (jogIncrement < 0 && to <= target)) {
+					to = target;
+					jogIncrement = 0.0;
+				}
+				gTransport.seek(to);
+			}
+			const float velocity = static_cast<float>((to - from) * context->audioSampleRate *
+				240.0 / gEffects.bpm());
+			speed = velocity < -4.0f ? -4.0f : (velocity > 4.0f ? 4.0f : velocity);
+		} else {
+			to = gTransport.next(gEffects.bpm(), context->audioSampleRate);
 		}
+		for(unsigned int i = 0; i < kSampleCount; ++i) {
+			const int hit = groove::crossedBeat(gSamples[i], from, to);
+			if(hit >= 0) {
+				gSamples[i].trigger(speed);
+				gSamples[i].playingStep = hit;
+			} else if(jogging || wasJogging) {
+				gSamples[i].playbackSpeed = speed;
+			}
+		}
+		if(!jogging) gTransport.advanceTo(to);
+		wasJogging = jogging;
+		gPlayStep = static_cast<unsigned int>(gTransport.position() * groove::kSteps);
 		float mixed = 0.0f;
 		for(unsigned int i = 0; i < kSampleCount; ++i)
-			mixed += gSamples[i].process();
+			if(!jogging || speed != 0.0f)
+				mixed += gSamples[i].process();
 		const float output = tanhf(gReverb.process(mixed * 0.5f,
 			gEffects.reverbPreset(), gEffects.wet()));
+		volume += smoothing * (gEffects.volume() - volume);
+		pan += smoothing * (gEffects.pan() - pan);
+		const float angle = pan * 1.57079632679f;
+		const float left = output * volume * cosf(angle);
+		const float right = output * volume * sinf(angle);
 		for(unsigned int channel = 0; channel < context->audioOutChannels; ++channel)
-			audioWrite(context, n, channel, output);
+			audioWrite(context, n, channel, channel % 2 == 0 ? left : right);
 	}
 	gDebugEncoder.store(gEncoderCount, std::memory_order_relaxed);
 	gDebugEncoderPins.store(encoderPins, std::memory_order_relaxed);
@@ -309,16 +359,17 @@ void render(BelaContext* context, void*)
 	gDebugDivision.store(groove::noteDenominator(division), std::memory_order_relaxed);
 	display::State state = {};
 	state.x = step;
-	state.y = static_cast<unsigned int>(normalizedY * (display::kCanvasHeight - 1) + 0.5f);
+	state.y = groove::divisionCanvasY(normalizedY, division, display::kCanvasHeight);
 	state.pen = gPenDown;
 	state.step = gPlayStep;
 	state.bpm = gEffects.bpm();
 	state.sample = gSelected;
 	gDisplayState.store(display::pack(state), std::memory_order_release);
-	const unsigned int preset = gEffects.effect() == groove::EffectControls::Bpm
-		? gEffects.bpmPreset() : gEffects.reverbPreset();
-	gDisplayEffect.store(static_cast<unsigned int>(gEffects.effect()) | (preset << 1) |
-		(static_cast<unsigned int>(gEffects.wet() * 100.0f + 0.5f) << 5),
+	const unsigned int preset = gEffects.effect() == groove::EffectControls::Reverb
+		? gEffects.reverbPreset() : gEffects.effect() == groove::EffectControls::Volume
+		? gEffects.volumePreset() : 0;
+	gDisplayEffect.store(static_cast<unsigned int>(gEffects.effect()) | (preset << 3) |
+		(static_cast<unsigned int>(gEffects.wet() * 100.0f + 0.5f) << 7),
 		std::memory_order_relaxed);
 }
 
